@@ -1,0 +1,39 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(qtlog-demo
+    VERSION 1.0.0
+    DESCRIPTION "Qt6 + spdlog 多窗口日志系统（可复用库 qtlog + MDI 示例）"
+    LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(MSVC)
+    # 源码与日志文本都是 UTF-8
+    add_compile_options(/utf-8)
+endif()
+
+# ---------------------------------------------------------------- spdlog 位置
+# qtlog 优先使用 find_package 找到的 spdlog；找不到时用这里指定的源码目录一起编译。
+# 换机器时用 -DQTLOG_SPDLOG_DIR=<spdlog 源码目录> 覆盖即可。
+if(NOT QTLOG_SPDLOG_DIR)
+    foreach(_cand
+            "$ENV{SPDLOG_ROOT}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../spdlog-1.17.0"
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/spdlog")
+        if(_cand AND EXISTS "${_cand}/include/spdlog/spdlog.h")
+            set(QTLOG_SPDLOG_DIR "${_cand}" CACHE PATH "spdlog 源码目录" FORCE)
+            break()
+        endif()
+    endforeach()
+endif()
+
+add_subdirectory(qtlog)
+add_subdirectory(demo)
+
+# “多个 DLL 共用同一个日志库”的示例（也是验证静态/动态差异的实验台）
+option(QTLOG_BUILD_MULTIDLL_SAMPLE "构建多 DLL 示例（exe + 2 个插件 DLL）" ON)
+if(QTLOG_BUILD_MULTIDLL_SAMPLE)
+    add_subdirectory(samples/multidll)
+endif()

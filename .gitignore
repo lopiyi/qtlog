@@ -1,0 +1,12 @@
+# 构建产物
+build/
+build*/
+out/
+*.user
+*.sln.docstates
+.vs/
+CMakeUserPresets.json
+
+# 运行时日志（示例默认写到 <exe>/logs）
+logs/
+.scratch/

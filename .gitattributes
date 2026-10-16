@@ -1,0 +1,14 @@
+# 统一行尾：源码在仓库里固定用 LF，Windows 脚本用 CRLF
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制文件：不要让 git 做行尾/编码转换
+*.pdf binary
+*.pptx binary
+*.docx binary
+*.lib binary
+*.dll binary
+*.exe binary
+*.pdb binary
+*.obj binary

@@ -1,0 +1,10 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+find_dependency(Qt6 COMPONENTS Widgets)
+find_dependency(spdlog)
+
+include("${CMAKE_CURRENT_LIST_DIR}/qtlogTargets.cmake")
+
+check_required_components(qtlog)
