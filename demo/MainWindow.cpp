@@ -316,7 +316,7 @@ void MainWindow::onLevelChanged(int levelValue)
 
 void MainWindow::tickFromWorker(const std::shared_ptr<LoggerRegistry> &registry)
 {
-    qtlog::WindowLogger logger;
+    QVector<qtlog::WindowLogger> loggers;
     int index = 0;
     {
         std::lock_guard<std::mutex> lock(registry->mutex);
@@ -324,28 +324,29 @@ void MainWindow::tickFromWorker(const std::shared_ptr<LoggerRegistry> &registry)
             return;
         }
         index = ++registry->tickCounter;
-        const int offset = index % registry->loggers.size();
-        auto it = registry->loggers.constBegin();
-        for (int step = 0; step < offset; ++step) {
-            ++it;
+        loggers.reserve(registry->loggers.size());
+        for (auto it = registry->loggers.constBegin(); it != registry->loggers.constEnd(); ++it) {
+            loggers.append(it.value());
         }
-        logger = it.value();
-    }
-    if (!logger.isValid()) {
-        return;
     }
 
-    const QString message =
-        QStringLiteral("worker tick #%1 (tid=%2)")
-            .arg(index)
-            .arg(reinterpret_cast<quintptr>(QThread::currentThreadId()));
-
-    switch (index % 5) {
-    case 0: logger.trace(message + QStringLiteral(" trace")); break;
-    case 1: logger.debug(message + QStringLiteral(" debug")); break;
-    case 2: logger.info(message + QStringLiteral(" info")); break;
-    case 3: logger.warn(message + QStringLiteral(" warn")); break;
-    default: logger.error(message + QStringLiteral(" error")); break;
+    // 每个窗口各打一条（周期 250ms），而不是每 250ms 只挑一个窗口打
+    const quintptr tid = reinterpret_cast<quintptr>(QThread::currentThreadId());
+    for (int i = 0; i < loggers.size(); ++i) {
+        const qtlog::WindowLogger &logger = loggers.at(i);
+        if (!logger.isValid()) {
+            continue;
+        }
+        const int seq = index + i;
+        const QString message =
+            QStringLiteral("worker tick #%1 (tid=%2)").arg(seq).arg(tid);
+        switch (seq % 5) {
+        case 0: logger.trace(message + QStringLiteral(" trace")); break;
+        case 1: logger.debug(message + QStringLiteral(" debug")); break;
+        case 2: logger.info(message + QStringLiteral(" info")); break;
+        case 3: logger.warn(message + QStringLiteral(" warn")); break;
+        default: logger.error(message + QStringLiteral(" error")); break;
+        }
     }
 }
 
