@@ -47,8 +47,8 @@ public:
     void setToolBarVisible(bool visible);
     void setShowSource(bool show);               ///< 是否显示 [W1] 前缀
     void setShowThread(bool show);               ///< 是否显示线程 id
-    /// 列对齐：级别名与来源窗口名是否补齐到 8 字符（默认开）。
-    /// 关闭后是 [INFO] / [W1] 这样紧凑的写法，但正文起始列会参差。
+    /// 列对齐：级别名与来源窗口名是否补齐到 8 宽（默认关 = `[INFO]` `[W1]` 的紧凑写法）。
+    /// 打开后 `[INFO    ] [W1      ]`，正文起始列一致，便于按列扫读。
     bool alignColumns() const { return alignColumns_; }
     void setAlignColumns(bool align);
 
@@ -85,7 +85,7 @@ private:
     bool paused_ = false;
     bool showSource_ = true;
     bool showThread_ = false;
-    bool alignColumns_ = true;
+    bool alignColumns_ = false;
     QString timestampFormat_ = QStringLiteral("HH:mm:ss.zzz");
 };
 

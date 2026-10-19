@@ -334,7 +334,7 @@ demo 可直接跑（`createdWindows=0`，只产出日志文件）：
 
 `setMaxMessages(n)`、`setMinLevel(level)`、`setAutoScroll(bool)`、`setPaused(bool)`、
 `setToolBarVisible(bool)`、`setShowSource(bool)`、`setShowThread(bool)`、
-`setAlignColumns(bool)`（级别名与来源窗口名是否补到 8 宽，默认开；关掉就是 `[INFO] [W1]` 的紧凑写法）、
+`setAlignColumns(bool)`（级别名与来源窗口名是否补到 8 宽，**默认关** = `[INFO] [W1]` 紧凑写法；打开后列对齐）、
 `setLevelColor(level, QColor)`、`setTimestampFormat(QString)`、
 `clearMessages()`、`saveToFile(path)`、`messages()`、`textEdit()`。
 
@@ -343,8 +343,8 @@ demo 可直接跑（`createdWindows=0`，只产出日志文件）：
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `directory` | `""` | 日志目录，空则 `<exe目录>/logs` |
-| `filePattern` | `[%Y-%m-%d %H:%M:%S.%e] [%-8l] [%-8n] %v` | 文件行格式（spdlog pattern）。`%-8l` 级别补到 8 宽、`%-8n` 来源补到 8 宽，**两列都补正文才会真正对齐**；想紧凑就改回 `[%l] [%n]` |
-| `consolePattern` | `[%H:%M:%S.%e] [%-8l] [%-8n] %v` | 控制台行格式 |
+| `filePattern` | `[%Y-%m-%d %H:%M:%S.%e] [%l] [%n] %v` | 文件行格式（spdlog pattern，默认紧凑不对齐）。想让级别/来源列对齐就写成 `[%-8l] [%-8n]` |
+| `consolePattern` | `[%H:%M:%S.%e] [%l] [%n] %v` | 控制台行格式 |
 | `level` | `Trace` | 全局最低级别（logger 级“总闸”） |
 | `fileLevel` | `Trace` | **落盘**通道最低级别（窗口文件 + 总文件） |
 | `viewLevel` | `Trace` | **UI 视图**通道最低级别（低于它的日志不投递给界面） |
