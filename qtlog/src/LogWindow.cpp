@@ -199,12 +199,12 @@ void LogWindow::setTimestampFormat(const QString &format)
     renderAll();
 }
 
-void LogWindow::setPadLevelName(bool pad)
+void LogWindow::setAlignColumns(bool align)
 {
-    if (padLevelName_ == pad) {
+    if (alignColumns_ == align) {
         return;
     }
-    padLevelName_ = pad;
+    alignColumns_ = align;
     renderAll();
 }
 
@@ -285,9 +285,12 @@ QString LogWindow::composeHtml(const LogMessage &message) const
     text += message.time.toString(timestampFormat_);
     text += QLatin1Char(' ');
     const QString levelName = logLevelName(message.level);
-    text += padLevelName_ ? levelName.leftJustified(8, QLatin1Char(' ')) : levelName;
+    text += alignColumns_ ? levelName.leftJustified(8, QLatin1Char(' ')) : levelName;
     if (showSource_ && !message.windowId.isEmpty()) {
-        text += QStringLiteral(" [") + message.windowId + QLatin1Char(']');
+        // 来源窗口名也补到 8，否则 [W1] 与 [PluginA] 会把正文起始列顶歪
+        text += QStringLiteral(" [")
+                + (alignColumns_ ? message.windowId.leftJustified(8, QLatin1Char(' ')) : message.windowId)
+                + QLatin1Char(']');
     }
     if (message.localOnly) {
         text += QLatin1String(" (private)");

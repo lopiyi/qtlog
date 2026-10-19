@@ -12,11 +12,12 @@ struct LogConfig {
     QString directory;
 
     /// 文件里的行格式（spdlog pattern，纯文本，不带颜色）
-    /// 想让级别列对齐可写成 `[%-8l]`（左对齐补齐到 8 字符，最长级别 critical 正好 8 个字符）
-    QString filePattern = QStringLiteral("[%Y-%m-%d %H:%M:%S.%e] [%l] [%n] %v");
+    /// `%-8l` = 级别左对齐补齐到 8（最长 critical 正好 8）；`%-8n` = 来源窗口名同样补齐到 8
+    /// 两列都补齐，正文起始列才会真正对齐（只补级别时，[W1] 与 [PluginA] 会把正文顶歪）
+    QString filePattern = QStringLiteral("[%Y-%m-%d %H:%M:%S.%e] [%-8l] [%-8n] %v");
 
     /// 控制台里的行格式
-    QString consolePattern = QStringLiteral("[%H:%M:%S.%e] [%l] [%n] %v");
+    QString consolePattern = QStringLiteral("[%H:%M:%S.%e] [%-8l] [%-8n] %v");
 
     /// 全局最低级别（logger 级的“总闸”，低于它的日志任何通道都拿不到）
     LogLevel level = LogLevel::Trace;
