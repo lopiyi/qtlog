@@ -47,6 +47,9 @@ public:
     void setToolBarVisible(bool visible);
     void setShowSource(bool show);               ///< 是否显示 [W1] 前缀
     void setShowThread(bool show);               ///< 是否显示线程 id
+    /// 级别名是否补齐到 8 字符（默认 false = `[INFO]`；打开后 `[INFO    ]` 这样的列会对齐，便于扫读）
+    bool padLevelName() const { return padLevelName_; }
+    void setPadLevelName(bool pad);
 
     void setLevelColor(LogLevel level, const QColor &color);
     QColor levelColor(LogLevel level) const;
@@ -80,6 +83,7 @@ private:
     bool paused_ = false;
     bool showSource_ = true;
     bool showThread_ = false;
+    bool padLevelName_ = false;
     QString timestampFormat_ = QStringLiteral("HH:mm:ss.zzz");
 };
 

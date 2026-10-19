@@ -334,6 +334,7 @@ demo 可直接跑（`createdWindows=0`，只产出日志文件）：
 
 `setMaxMessages(n)`、`setMinLevel(level)`、`setAutoScroll(bool)`、`setPaused(bool)`、
 `setToolBarVisible(bool)`、`setShowSource(bool)`、`setShowThread(bool)`、
+`setPadLevelName(bool)`（级别名是否补齐到 8 字符，默认不补）、
 `setLevelColor(level, QColor)`、`setTimestampFormat(QString)`、
 `clearMessages()`、`saveToFile(path)`、`messages()`、`textEdit()`。
 
@@ -342,8 +343,8 @@ demo 可直接跑（`createdWindows=0`，只产出日志文件）：
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `directory` | `""` | 日志目录，空则 `<exe目录>/logs` |
-| `filePattern` | `[%Y-%m-%d %H:%M:%S.%e] [%-8l] [%n] %v` | 文件行格式（spdlog pattern） |
-| `consolePattern` | `[%H:%M:%S.%e] [%-8l] [%n] %v` | 控制台行格式 |
+| `filePattern` | `[%Y-%m-%d %H:%M:%S.%e] [%l] [%n] %v` | 文件行格式（spdlog pattern）。**想让级别列对齐就写成 `[%-8l]`**（左对齐补齐到 8 字符，`critical` 正好 8） |
+| `consolePattern` | `[%H:%M:%S.%e] [%l] [%n] %v` | 控制台行格式 |
 | `level` | `Trace` | 全局最低级别（logger 级“总闸”） |
 | `fileLevel` | `Trace` | **落盘**通道最低级别（窗口文件 + 总文件） |
 | `viewLevel` | `Trace` | **UI 视图**通道最低级别（低于它的日志不投递给界面） |

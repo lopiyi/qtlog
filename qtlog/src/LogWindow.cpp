@@ -199,6 +199,15 @@ void LogWindow::setTimestampFormat(const QString &format)
     renderAll();
 }
 
+void LogWindow::setPadLevelName(bool pad)
+{
+    if (padLevelName_ == pad) {
+        return;
+    }
+    padLevelName_ = pad;
+    renderAll();
+}
+
 void LogWindow::clearMessages()
 {
     messages_.clear();
@@ -275,7 +284,8 @@ QString LogWindow::composeHtml(const LogMessage &message) const
     text.reserve(message.text.size() + 64);
     text += message.time.toString(timestampFormat_);
     text += QLatin1Char(' ');
-    text += logLevelName(message.level).leftJustified(8, QLatin1Char(' '));
+    const QString levelName = logLevelName(message.level);
+    text += padLevelName_ ? levelName.leftJustified(8, QLatin1Char(' ')) : levelName;
     if (showSource_ && !message.windowId.isEmpty()) {
         text += QStringLiteral(" [") + message.windowId + QLatin1Char(']');
     }

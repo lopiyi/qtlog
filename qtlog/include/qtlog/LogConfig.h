@@ -12,10 +12,11 @@ struct LogConfig {
     QString directory;
 
     /// 文件里的行格式（spdlog pattern，纯文本，不带颜色）
-    QString filePattern = QStringLiteral("[%Y-%m-%d %H:%M:%S.%e] [%-8l] [%n] %v");
+    /// 想让级别列对齐可写成 `[%-8l]`（左对齐补齐到 8 字符，最长级别 critical 正好 8 个字符）
+    QString filePattern = QStringLiteral("[%Y-%m-%d %H:%M:%S.%e] [%l] [%n] %v");
 
     /// 控制台里的行格式
-    QString consolePattern = QStringLiteral("[%H:%M:%S.%e] [%-8l] [%n] %v");
+    QString consolePattern = QStringLiteral("[%H:%M:%S.%e] [%l] [%n] %v");
 
     /// 全局最低级别（logger 级的“总闸”，低于它的日志任何通道都拿不到）
     LogLevel level = LogLevel::Trace;
