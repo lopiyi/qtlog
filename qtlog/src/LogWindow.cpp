@@ -224,15 +224,41 @@ bool LogWindow::saveToFile(const QString &fileName) const
     }
     QTextStream stream(&file);
     for (const LogMessage &message : messages_) {
-        stream << message.time.toString(timestampFormat_) << ' ' << logLevelName(message.level)
-               << ' ' << message.windowId;
-        if (message.localOnly) {
-            stream << " (private)";
-        }
-        stream << ' ' << message.text << '\n';
+        // 与界面显示用同一套组装逻辑；导出的是纯文本，把不换行空格换回普通空格
+        QString line = composePlainText(message);
+        line.replace(QChar(0x00A0), QLatin1Char(' '));
+        stream << line << '\n';
     }
     stream.flush();
     return true;
+}
+
+QString LogWindow::composePlainText(const LogMessage &message) const
+{
+    QString text;
+    text.reserve(message.text.size() + 64);
+    text += message.time.toString(timestampFormat_);
+    text += QLatin1Char(' ');
+    // 填充用不换行空格(U+00A0)：QTextDocument 渲染 HTML 会把连续普通空格折叠，
+    // 那样界面里 [INFO    ] 会退化成 [INFO ]，列全歪（文件日志是纯文本，不受影响）
+    const QChar padChar(0x00A0);
+    const QString levelName = logLevelName(message.level);
+    text += alignColumns_ ? levelName.leftJustified(8, padChar) : levelName;
+    if (showSource_ && !message.windowId.isEmpty()) {
+        // 来源窗口名也补到 8，否则 [W1] 与 [PluginA] 会把正文起始列顶歪
+        text += QStringLiteral(" [")
+                + (alignColumns_ ? message.windowId.leftJustified(8, padChar) : message.windowId)
+                + QLatin1Char(']');
+    }
+    if (message.localOnly) {
+        text += QLatin1String(" (private)");
+    }
+    if (showThread_) {
+        text += QStringLiteral(" (tid:%1)").arg(message.threadId);
+    }
+    text += QLatin1Char(' ');
+    text += message.text;
+    return text;
 }
 
 void LogWindow::appendMessage(const qtlog::LogMessage &message)
@@ -280,28 +306,8 @@ void LogWindow::appendRendered(const LogMessage &message)
 
 QString LogWindow::composeHtml(const LogMessage &message) const
 {
-    QString text;
-    text.reserve(message.text.size() + 64);
-    text += message.time.toString(timestampFormat_);
-    text += QLatin1Char(' ');
-    const QString levelName = logLevelName(message.level);
-    text += alignColumns_ ? levelName.leftJustified(8, QLatin1Char(' ')) : levelName;
-    if (showSource_ && !message.windowId.isEmpty()) {
-        // 来源窗口名也补到 8，否则 [W1] 与 [PluginA] 会把正文起始列顶歪
-        text += QStringLiteral(" [")
-                + (alignColumns_ ? message.windowId.leftJustified(8, QLatin1Char(' ')) : message.windowId)
-                + QLatin1Char(']');
-    }
-    if (message.localOnly) {
-        text += QLatin1String(" (private)");
-    }
-    if (showThread_) {
-        text += QStringLiteral(" (tid:%1)").arg(message.threadId);
-    }
-    text += QLatin1Char(' ');
-    text += message.text;
-
-    QString html = text.toHtmlEscaped();
+    // 行组装统一走 composePlainText（界面、另存为共用同一套格式，避免两处不一致）
+    QString html = composePlainText(message).toHtmlEscaped();
     html.replace(QLatin1Char('\n'), QLatin1String("<br/>"));
 
     return QStringLiteral("<span style=\"color:") + levelColor(message.level).name() + QLatin1String("\">")

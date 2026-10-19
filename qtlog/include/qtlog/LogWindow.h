@@ -67,6 +67,7 @@ public slots:
 private:
     void renderAll();
     void appendRendered(const LogMessage &message);
+    QString composePlainText(const LogMessage &message) const; ///< 界面与另存为共用的行组装
     QString composeHtml(const LogMessage &message) const;
 
     QPlainTextEdit *edit_ = nullptr;
