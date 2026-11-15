@@ -40,7 +40,8 @@ int main(int argc, char *argv[])
     }
     hub.setAllLogWindow(hub.createAllLogWindow());
 
-    auto mainLogger = hub.createWindowLogger(QStringLiteral("MainExe"), nullptr);
+    auto mainLogger = hub.createWindowLogger(nullptr);
+    hub.setWindowDisplayName(mainLogger.windowId(), QStringLiteral("MainExe"));
     mainLogger.info(QStringLiteral("MainExe: 主程序开始"));
 
     multidll_plugin_a_run();
@@ -56,6 +57,9 @@ int main(int argc, char *argv[])
     QFile result(QDir(logDir).filePath(QStringLiteral("multidll-result.txt")));
     if (result.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
         QTextStream out(&result);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+        out.setCodec("UTF-8"); // Qt5 默认本地编码（中文 Windows 为 GBK）
+#endif
 #ifdef QTLOG_SHARED
         out << "qtlogLink=shared-dll\n";
 #else

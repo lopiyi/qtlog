@@ -5,6 +5,7 @@
 #include <QVector>
 #include <QWidget>
 
+#include "qtlog/ILogView.h"
 #include "qtlog/LogLevel.h"
 #include "qtlog/LogMessage.h"
 #include "qtlog/qtlog_export.h"
@@ -19,8 +20,10 @@ namespace qtlog {
 /// 日志视图控件。
 ///
 /// 它是一个普通的 QWidget，可以放进任何地方：MDI 子窗口、QDockWidget、布局、独立窗口。
-/// 它只负责显示，日志路由由 LogHub 决定（见 LogHub::setAllLogWindow / createWindowLogger）。
-class QTLOG_API LogWindow : public QWidget {
+/// 它只负责显示，日志路由由 LogHub 决定（见 LogHub::setAllLogView / createWindowLogger）。
+///
+/// 同时它也是 ILogView 的默认实现：不想用这个控件时，自己实现 ILogView 交给 LogHub 即可。
+class QTLOG_API LogWindow : public QWidget, public ILogView {
     Q_OBJECT
 
 public:
@@ -47,6 +50,13 @@ public:
     void setToolBarVisible(bool visible);
     void setShowSource(bool show);               ///< 是否显示 [W1] 前缀
     void setShowThread(bool show);               ///< 是否显示线程 id
+    bool showFileLine() const { return showFileLine_; }
+    void setShowFileLine(bool show);             ///< 是否显示源码 文件:行（默认关）
+    bool showFunction() const { return showFunction_; }
+    void setShowFunction(bool show);             ///< 是否显示源码函数名（默认关）
+
+    /// LogHub::setWindowDisplayName 用来把已显示的历史消息换成新的来源名。
+    void refreshSourceName(const QString &windowId, const QString &displayName);
     /// 列对齐：级别名与来源窗口名是否补齐到 8 宽（默认关 = `[INFO]` `[W1]` 的紧凑写法）。
     /// 打开后 `[INFO    ] [W1      ]`，正文起始列一致，便于按列扫读。
     bool alignColumns() const { return alignColumns_; }
@@ -61,8 +71,13 @@ public:
     void clearMessages();
     bool saveToFile(const QString &fileName) const;
 
+    // ---------------- ILogView（LogWindow 是默认实现）----------------
+    void clearView() override;
+    void setViewMinLevel(LogLevel level) override;
+    void setMaxViewMessages(int count) override;
+
 public slots:
-    void appendMessage(const qtlog::LogMessage &message);
+    void appendMessage(const qtlog::LogMessage &message) override;
 
 private:
     void renderAll();
@@ -85,6 +100,8 @@ private:
     bool paused_ = false;
     bool showSource_ = true;
     bool showThread_ = false;
+    bool showFileLine_ = false;
+    bool showFunction_ = false;
     bool alignColumns_ = false;
     QString timestampFormat_ = QStringLiteral("HH:mm:ss.zzz");
 };

@@ -23,12 +23,23 @@ target_link_libraries(multidll_plugin_b PRIVATE qtlog::qtlog)
 add_executable(multidll_main WIN32 main.cpp)
 target_link_libraries(multidll_main PRIVATE qtlog::qtlog multidll_plugin_a multidll_plugin_b)
 
-# 动态库模式下，把 qtlog 的 DLL 拷到 exe 旁边
+# 动态库模式下，把 qtlog 及其动态依赖（spdlog/fmt）的 DLL 拷到 exe 旁边。
+# 只拷 $<TARGET_FILE:qtlog> 不够：qtlog.dll 还动态依赖 spdlog.dll/fmt.dll，
+# 缺了它们双击 exe 会直接以 0xC0000135（找不到 DLL）启动失败。
+# 但必须过滤掉 Qt6*.dll：把 Qt 的 DLL 拽到 exe 目录会和 PATH 上的 Qt 安装混用，
+# 反而让程序启动即 fail-fast（0xC0000409）。Qt 的部署交给 PATH 或 windeployqt。
 if(QTLOG_BUILD_SHARED AND WIN32)
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+        set(_qtlog_runtime_dlls
+            "$<FILTER:$<TARGET_RUNTIME_DLLS:multidll_main>,INCLUDE,.*(qtlog|spdlog|fmt)d?\.dll>")
+    else()
+        set(_qtlog_runtime_dlls "$<TARGET_FILE:qtlog>")
+    endif()
     add_custom_command(TARGET multidll_main POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_FILE:qtlog> $<TARGET_FILE_DIR:multidll_main>
-        COMMENT "复制 qtlog 运行时 DLL 到输出目录")
+                ${_qtlog_runtime_dlls} $<TARGET_FILE_DIR:multidll_main>
+        COMMAND_EXPAND_LISTS
+        COMMENT "复制 qtlog/spdlog/fmt 运行时 DLL 到输出目录")
 endif()
 
 if(MSVC)

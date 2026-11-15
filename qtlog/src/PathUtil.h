@@ -14,7 +14,13 @@ inline spdlog::filename_t toSpdlogPath(const QString &path)
 #ifdef SPDLOG_WCHAR_FILENAMES
     return path.toStdWString();
 #else
+#  ifdef _WIN32
+    // spdlog 的窄路径最终走 fopen，使用系统 ANSI 代码页。
+    // 直接给 UTF-8 字节会在中文 Windows 上创建乱码文件名（例如“相机1”变“鐩告満1”）。
+    return path.toLocal8Bit().toStdString();
+#  else
     return path.toStdString();
+#  endif
 #endif
 }
 

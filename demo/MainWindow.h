@@ -7,6 +7,7 @@
 
 #include "qtlog/qtlog.h"
 
+class QAction;
 class QComboBox;
 class QMdiArea;
 class QMdiSubWindow;
@@ -33,7 +34,9 @@ public:
 private slots:
     void newChildWindow();
     void closeCurrentWindow();
+    void openViewForCurrentWindow();
     void showAllLogWindow();
+    void rebuildAllLogWindow();
     void onConsoleToggled(bool enabled);
     void onLevelChanged(int levelValue);
     void onAutoLogToggled(bool enabled);
@@ -47,18 +50,19 @@ private:
     struct LoggerRegistry;
 
     QMdiSubWindow *addChildWindow();
+    int childWindowCount() const;
     QMdiSubWindow *ensureAllLogWindow();
     QMdiSubWindow *findSubWindowFor(const QString &windowId) const;
-    void writeSelfTestReport() const;
+    void writeSelfTestReport();
     void buildUi();
     void tickFromWorker(const std::shared_ptr<LoggerRegistry> &registry); ///< 在后台线程执行
 
     QMdiArea *mdi_ = nullptr;
     QComboBox *levelCombo_ = nullptr;
     QAction *consoleAction_ = nullptr;
+    QAction *allLogSourceAction_ = nullptr;
     QAction *autoLogAction_ = nullptr;
     QMdiSubWindow *allLogSub_ = nullptr;
-    int nextId_ = 1;
     LogWorker *worker_ = nullptr;
 
     std::shared_ptr<LoggerRegistry> registry_;

@@ -2,7 +2,7 @@
 
 include(CMakeFindDependencyMacro)
 
-find_dependency(Qt6 COMPONENTS Widgets)
+find_dependency(Qt@QTLOG_QT_VERSION_MAJOR@ COMPONENTS Widgets)
 find_dependency(spdlog)
 
 include("${CMAKE_CURRENT_LIST_DIR}/qtlogTargets.cmake")

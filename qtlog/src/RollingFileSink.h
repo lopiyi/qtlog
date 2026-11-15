@@ -9,6 +9,8 @@
 #include <spdlog/details/file_helper.h>
 #include <spdlog/sinks/base_sink.h>
 
+#include "DisplayNameMap.h"
+
 namespace qtlog {
 namespace detail {
 
@@ -31,11 +33,17 @@ public:
         int maxHistory = 5;                ///< 保留的历史文件个数（不含当前文件）
     };
 
-    explicit RollingFileSink(Options options, const QString &pattern = QString());
+    explicit RollingFileSink(Options options,
+                             const QString &pattern = QString(),
+                             std::shared_ptr<DisplayNameMap> displayNames = {});
     ~RollingFileSink() override;
 
-    /// 当前正在写入的文件（滚动/跨天后会变化）
+    /// 当前正在写入的文件（滚动/跨天/改名后会变化）
     QString currentFilePath() const;
+
+    /// 运行时改文件名的基础名：把当前最新文件改名到新基础名，历史滚动文件保持原名。
+    /// 改名失败（目标存在/文件被占用）时保留旧文件，新日志写入新基础名文件，不丢日志。
+    void setBaseName(const QString &baseName);
 
     /// 当前文件已写入的字节数（不含滚动出来的历史文件）
     qint64 bytesInCurrentFile();
@@ -56,6 +64,8 @@ private:
     QString pathForLocked(const QDate &date, int index) const;
 
     const Options options_;
+    QString baseName_; ///< 可运行时修改（显示名），options_.baseName 是初始值
+    std::shared_ptr<DisplayNameMap> displayNames_;
     std::unique_ptr<spdlog::details::file_helper> file_;
     QDate currentDate_;
     qint64 currentBytes_ = 0;

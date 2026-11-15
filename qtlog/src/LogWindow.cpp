@@ -3,6 +3,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFile>
+#include <QFileInfo>
 #include <QFileDialog>
 #include <QFontDatabase>
 #include <QHBoxLayout>
@@ -179,6 +180,39 @@ void LogWindow::setShowThread(bool show)
     renderAll();
 }
 
+void LogWindow::setShowFileLine(bool show)
+{
+    if (showFileLine_ == show) {
+        return;
+    }
+    showFileLine_ = show;
+    renderAll();
+}
+
+void LogWindow::setShowFunction(bool show)
+{
+    if (showFunction_ == show) {
+        return;
+    }
+    showFunction_ = show;
+    renderAll();
+}
+
+void LogWindow::refreshSourceName(const QString &windowId, const QString &displayName)
+{
+    const QString name = displayName.isEmpty() ? windowId : displayName;
+    bool changed = false;
+    for (LogMessage &message : messages_) {
+        if (message.windowId == windowId) {
+            message.sourceName = name;
+            changed = true;
+        }
+    }
+    if (changed) {
+        renderAll();
+    }
+}
+
 void LogWindow::setLevelColor(LogLevel level, const QColor &color)
 {
     levelColors_.insert(static_cast<int>(level), color);
@@ -216,6 +250,21 @@ void LogWindow::clearMessages()
     }
 }
 
+void LogWindow::clearView()
+{
+    clearMessages();
+}
+
+void LogWindow::setViewMinLevel(LogLevel level)
+{
+    setMinLevel(level);
+}
+
+void LogWindow::setMaxViewMessages(int count)
+{
+    setMaxMessages(count);
+}
+
 bool LogWindow::saveToFile(const QString &fileName) const
 {
     QFile file(fileName);
@@ -223,6 +272,9 @@ bool LogWindow::saveToFile(const QString &fileName) const
         return false;
     }
     QTextStream stream(&file);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    stream.setCodec("UTF-8"); // Qt5 默认本地编码（中文 Windows 为 GBK）
+#endif
     for (const LogMessage &message : messages_) {
         // 与界面显示用同一套组装逻辑；导出的是纯文本，把不换行空格换回普通空格
         QString line = composePlainText(message);
@@ -244,11 +296,23 @@ QString LogWindow::composePlainText(const LogMessage &message) const
     const QChar padChar(0x00A0);
     const QString levelName = logLevelName(message.level);
     text += alignColumns_ ? levelName.leftJustified(8, padChar) : levelName;
-    if (showSource_ && !message.windowId.isEmpty()) {
+    const QString sourceName = message.sourceName.isEmpty() ? message.windowId : message.sourceName;
+    if (showSource_ && !sourceName.isEmpty()) {
         // 来源窗口名也补到 8，否则 [W1] 与 [PluginA] 会把正文起始列顶歪
         text += QStringLiteral(" [")
-                + (alignColumns_ ? message.windowId.leftJustified(8, padChar) : message.windowId)
+                + (alignColumns_ ? sourceName.leftJustified(8, padChar) : sourceName)
                 + QLatin1Char(']');
+    }
+    if (showFileLine_ && !message.sourceFile.isEmpty()) {
+        // 只显示文件名（spdlog 的 __FILE__ 通常是完整路径，界面里太长）
+        QString location = QFileInfo(message.sourceFile).fileName();
+        if (message.sourceLine > 0) {
+            location += QStringLiteral(":%1").arg(message.sourceLine);
+        }
+        text += QStringLiteral(" (%1)").arg(location);
+    }
+    if (showFunction_ && !message.sourceFunction.isEmpty()) {
+        text += QStringLiteral(" [%1]").arg(message.sourceFunction);
     }
     if (message.localOnly) {
         text += QLatin1String(" (private)");

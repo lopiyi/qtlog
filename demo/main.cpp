@@ -21,6 +21,9 @@ void writeSelfTestSummary(const QString &logDirectory, const QStringList &window
         return;
     }
     QTextStream out(&file);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    out.setCodec("UTF-8"); // Qt5 默认本地编码（中文 Windows 为 GBK）
+#endif
     out << "logDirectory=" << logDirectory << '\n';
     out << "windows=" << windowIds.join(QLatin1Char(',')) << '\n';
     out << "files:\n";
@@ -44,7 +47,8 @@ int runHeadless(qtlog::LogHub &hub)
     hub.allLogger().info(QStringLiteral("headless: 只写总日志，没有任何窗口"));
 
     // ② 需要区分来源时，登记“逻辑窗口”——视图传 nullptr 即可（只落盘，不显示）
-    auto vision = hub.createWindowLogger(QStringLiteral("Vision"), nullptr);
+    auto vision = hub.createWindowLogger(nullptr);
+    hub.setWindowDisplayName(vision.windowId(), QStringLiteral("Vision"));
     vision.info(QStringLiteral("headless: 逻辑模块 Vision（无视图）"));
     vision.warn(QStringLiteral("headless: 警告示例"));
     vision.local().info(QStringLiteral("headless: Vision 专属日志（不进总文件）"));
@@ -63,10 +67,13 @@ int runHeadless(qtlog::LogHub &hub)
     QFile summary(QDir(hub.logDirectory()).filePath(QStringLiteral("headless-summary.txt")));
     if (summary.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
         QTextStream out(&summary);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+        out.setCodec("UTF-8"); // Qt5 默认本地编码（中文 Windows 为 GBK）
+#endif
         out << "logDirectory=" << hub.logDirectory() << '\n';
         out << "createdWindows=0\n";
         out << "logFilePath(ALL)=" << hub.logFilePath(QStringLiteral("ALL")) << '\n';
-        out << "logFilePath(Vision)=" << hub.logFilePath(QStringLiteral("Vision")) << '\n';
+        out << "logFilePath(Vision)=" << hub.logFilePath(vision.windowId()) << '\n';
         out << "registeredWindows=" << hub.windowIds().join(QLatin1Char(',')) << '\n';
     }
     return 0;
@@ -219,7 +226,8 @@ int main(int argc, char *argv[])
 
     if (parser.isSet(crashTestOption)) {
         // 故意崩溃：验证崩溃前已写日志是否都落盘、崩溃标记是否写进日志
-        auto testLogger = hub.createWindowLogger(QStringLiteral("CrashTest"), nullptr);
+        auto testLogger = hub.createWindowLogger(nullptr);
+        hub.setWindowDisplayName(testLogger.windowId(), QStringLiteral("CrashTest"));
         for (int i = 0; i < 5; ++i) {
             testLogger.info(QStringLiteral("crash-test line %1").arg(i));
         }

@@ -7,8 +7,10 @@
 #include "qtlog/qtlog_export.h"
 
 #include "qtlog/LogConfig.h"
+#include "qtlog/ILogView.h"
 #include "qtlog/LogHub.h"
 #include "qtlog/LogLevel.h"
 #include "qtlog/LogMessage.h"
+#include "qtlog/SourceLocation.h"
 #include "qtlog/LogWindow.h"
 #include "qtlog/WindowLogger.h"

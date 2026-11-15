@@ -8,7 +8,18 @@ endif()
 option(QTLOG_INSTALL "生成 qtlog 的 install/export 规则（需要系统已安装的 spdlog）" OFF)
 option(QTLOG_BUILD_SHARED "把 qtlog 编译成动态库（qtlogd.dll）——多个 DLL/EXE 共享同一个 LogHub 时必须开启" OFF)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
+# 作为独立项目构建时自己查找 Qt；作为子目录时用顶层已选好的版本。
+# Qt 6 和 Qt 5.15 都能构建：优先 Qt6，找不到时退回 Qt5。
+if(NOT DEFINED QTLOG_QT_VERSION_MAJOR)
+    find_package(Qt6 QUIET COMPONENTS Widgets)
+    if(Qt6_FOUND)
+        set(QTLOG_QT_VERSION_MAJOR 6)
+    else()
+        find_package(Qt5 REQUIRED COMPONENTS Widgets)
+        set(QTLOG_QT_VERSION_MAJOR 5)
+    endif()
+endif()
+message(STATUS "qtlog: 使用 Qt${QTLOG_QT_VERSION_MAJOR}")
 
 # ------------------------------------------------------------------ spdlog
 set(QTLOG_SPDLOG_FROM_SOURCE FALSE)
@@ -51,14 +62,18 @@ endif()
 add_library(qtlog ${_qtlog_library_type}
     include/qtlog/LogConfig.h
     include/qtlog/LogHub.h
+    include/qtlog/ILogView.h
     include/qtlog/LogLevel.h
     include/qtlog/LogMessage.h
+    include/qtlog/SourceLocation.h
     include/qtlog/LogWindow.h
     include/qtlog/WindowLogger.h
     include/qtlog/qtlog.h
     include/qtlog/qtlog_export.h
     src/ConsoleSink.cpp
     src/ConsoleSink.h
+    src/DisplayNameMap.h
+    src/ILogView.cpp
     src/LogHub.cpp
     src/LogLevelMap.h
     src/LogWindow.cpp
@@ -87,7 +102,7 @@ target_include_directories(qtlog PUBLIC
 
 # Qt 是公开依赖；spdlog 只在本库内部使用，使用者不需要 include / 链接它
 target_link_libraries(qtlog
-    PUBLIC Qt6::Widgets
+    PUBLIC Qt${QTLOG_QT_VERSION_MAJOR}::Widgets
     PRIVATE spdlog::spdlog
 )
 

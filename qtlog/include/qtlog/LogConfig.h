@@ -67,6 +67,10 @@ struct LogConfig {
 
     /// 每个日志视图保留的最大条数，<=0 表示不限制
     int maxViewMessages = 5000;
+
+    /// 每个日志通道（总日志 + 每个窗口）保留的最近条数，用于视图销毁后重新绑定时的回放。
+    /// 0 = 关闭环形缓冲（不占额外内存）；日志文件不受影响，始终完整。
+    int replayBufferSize = 2000;
 };
 
 } // namespace qtlog

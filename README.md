@@ -1,9 +1,9 @@
-# qtlog —— Qt6 + spdlog 多窗口日志系统
+# qtlog —— Qt 6 / Qt 5.15 + spdlog 多窗口日志系统
 
 一个可直接复用的多窗口日志库：**每个窗口有自己的日志视图和日志文件，总日志窗口/总文件汇总所有窗口的日志**，
 支持按级别着色、每条日志实时落盘、运行时开关控制台输出、窗口动态创建与销毁。
 
-底层用 [spdlog](https://github.com/gabime/spdlog) 负责落盘与级别/格式化，Qt6 Widgets 负责界面与跨线程投递。
+底层用 [spdlog](https://github.com/gabime/spdlog) 负责落盘与级别/格式化，Qt Widgets（Qt 6 或 Qt 5.15）负责界面与跨线程投递。
 
 ## 行为矩阵（先看这张表）
 
@@ -20,7 +20,7 @@
 - **文件名带日期**：`<窗口id>_yyyy-MM-dd.log`（如 `W1_2026-10-16.log`），跨天会自动切到新日期的文件。
 - **自动滚动**：单个文件超过 `maxFileSize`（字节）或 `maxFileLines`（行）时，当前文件被滚成
   `<窗口id>_yyyy-MM-dd.1.log`，历史依次后移（数字越小越新），只保留 `maxHistoryFiles` 个。
-- 窗口 id 会被清理成合法文件名（非法字符替换为 `_`）。
+- 日志文件名使用窗口显示名（默认等于内部 id）；显示名里的非法文件名字符替换为 `_`。
 
 ## 目录结构
 
@@ -36,7 +36,7 @@ qtlog-demo/
 └── docs/                 ← 新人教程 PPT（qtlog-新人教程.pptx / .pdf）与生成脚本 make_ppt.py
 ```
 
-## 构建与运行（Visual Studio 2026 + Qt 6.11）
+## 构建与运行（Visual Studio 2026 + Qt 6 / Qt 5.15）
 
 ```powershell
 # 用 VS2026 自带的 CMake（系统 CMake 4.3.2 还不认识 "Visual Studio 18 2026" 生成器）
@@ -48,6 +48,20 @@ $cmake = 'C:\Program Files\Microsoft Visual Studio\18\Professional\Common7\IDE\C
 
 & $cmake --build build --config Debug --parallel
 ```
+
+> **Qt 5.15 构建**：把 `CMAKE_PREFIX_PATH` 指向 Qt5 安装目录，并禁用 Qt6 查找：
+>
+> ```powershell
+> & $cmake -S . -B build-qt5 -G "Visual Studio 18 2026" -A x64 -T v143 `
+>     -DCMAKE_PREFIX_PATH='C:/Qt/5.15.2/msvc2019_64' `
+>     -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON `
+>     -DQTLOG_SPDLOG_DIR='D:/projects/spdlog-1.17.0'
+> ```
+>
+> Qt 5.15.2 是 msvc2019 构建的，VS2026 默认的 v145 工具集移除了 `stdext`，直接编译会失败；
+> 加 `-T v143` 使用 VS2022 兼容工具集即可（MSVC ABI 兼容）。Qt5 下 `QTextStream` 默认本地编码
+> （中文 Windows 为 GBK），库内的 `saveToFile` 与 demo 的文本输出已显式 `setCodec("UTF-8")`。
+> Qt5 下库文件名把表格里的 `Qt6*` 换成 `Qt5*` 即可。
 
 > 如果这是**多个 DLL/EXE 共用的日志库**，配置时加 `-DQTLOG_BUILD_SHARED=ON` 编成 `qtlogd.dll`
 > （原因见上一节「静态库还是动态库」）。
@@ -85,11 +99,13 @@ $env:PATH = 'C:\Qt\6.11.1\msvc2022_64\bin;' + $env:PATH
 
 ### demo 里能试什么
 
-- 菜单/工具栏：新建窗口、关闭当前窗口、显示总日志窗口、控制台输出开关、**自动测试日志开关**、全局最低级别
+- 菜单/工具栏：新建窗口、关闭当前窗口、为当前窗口再开一个日志视图、显示总日志窗口、总日志窗口显示源码位置、控制台输出开关、**自动测试日志开关**、全局最低级别
 - 菜单「日志」里还有：
   - **通道级别**：落盘 ≥ / 界面 ≥ / 控制台 ≥ 各自独立选择；另有「界面显示过滤 ≥」
   - **落盘策略**：每条日志立即落盘（勾选）、周期 flush（关闭/1s/5s/30s）、以及当前写入模式提示
 - 每个子窗口：
+  - **显示**：`窗口名`、`文件:行`、`函数` 三个复选框，运行时切换视图里的 `[W1]` 前缀和源码位置
+  - **窗口显示名**：输入新名字点“应用改名”，视图立即变成 `[相机1]`；文件仍是 `W1_<日期>.log`
   - **手写日志**：输入框 + 级别下拉 + `广播`/`专属` 按钮（输入框里回车 = 广播）
   - 快捷按钮：`Trace/Debug/Info/Warn/Error/Critical`（各打一条广播）、`专属日志`
 - 后台工作线程每 250 ms 换一个窗口打一条日志（验证跨线程投递 + 多窗口并发写总文件），
@@ -221,13 +237,13 @@ target_link_libraries(your_app PRIVATE qtlog::qtlog)
 2. **链接库**（Debug）：`qtlogd.lib` + `spdlogd.lib` + `Qt6Widgetsd.lib` `Qt6Guid.lib` `Qt6Cored.lib`
    （Release 换成不带 `d` 的同名库）
 3. **运行库**：Debug 用 `/MDd`、Release 用 `/MD`，必须与所链接库的配置一致
-4. **编译选项**：`/std:c++20 /Zc:__cplusplus /utf-8`（Qt6 需要前者，中文日志需要后者）
+4. **编译选项**：`/std:c++17 /Zc:__cplusplus /utf-8`（Qt6 需要前者，中文日志需要后者）
 5. 程序运行时别忘了 Qt 平台插件（`windeployqt` 或把 `plugins/platforms` 放到 exe 旁）
 
 参考命令行（路径按需替换）：
 
 ```bat
-cl /nologo /EHsc /std:c++20 /Zc:__cplusplus /utf-8 /MDd ^
+cl /nologo /EHsc /std:c++17 /Zc:__cplusplus /utf-8 /MDd ^
    /I"path\to\qtlog\include" ^
    /I"%QT%\include" /I"%QT%\include\QtCore" /I"%QT%\include\QtGui" /I"%QT%\include\QtWidgets" ^
    main.cpp ^
@@ -261,13 +277,15 @@ qtlog::LogWindow *allView = hub.createAllLogWindow();   // 或自己 new 后 hub
 
 // 3) 某个业务窗口（窗口形态随你：MDI / Dock / 独立窗口）
 qtlog::LogWindow *myView = hub.createLogWindow();
-auto wlog = hub.createWindowLogger("W1", myView);
+auto wlog = hub.createWindowLogger(myView);
+const QString windowId = wlog.windowId();
+hub.setWindowDisplayName(windowId, QStringLiteral("W1"));
 
 wlog.info("广播日志：本窗口 + 总窗口 + W1_<日期>.log + ALL_<日期>.log");
 wlog.local().info("专属日志：只有本窗口 + W1_<日期>.log");
 
 // 4) 窗口销毁时注销（释放文件句柄、断开视图连接）
-hub.destroyWindowLogger("W1");
+hub.destroyWindowLogger(windowId);
 ```
 
 ## 不需要窗口的用法（后台服务 / 算法进程 / 单元测试）
@@ -282,14 +300,15 @@ hub.configure(config);              // 连 initialize() 都可以不调：首次
 hub.allLogger().info("服务启动");
 
 // ② 需要区分来源时，登记“逻辑窗口”，视图传 nullptr（只落盘、不显示）
-auto camera = hub.createWindowLogger("Camera1", nullptr);
+auto camera = hub.createWindowLogger(nullptr);
+hub.setWindowDisplayName(camera.windowId(), QStringLiteral("Camera1"));
 camera.info("采集线程启动");
 camera.local().info("这条只进 Camera1_<日期>.log，不进总文件");
 ```
 
 - 没有视图时，库内部**不会**构造界面消息、也不发信号（`QtLogSink` 被置为 inactive），
   纯后台模式没有 UI 开销；
-- 事后想加界面，随时 `hub.setAllLogWindow(view)` / `hub.setWindowView("Camera1", view)` 补上即可；
+- 事后想加界面，随时 `hub.setAllLogWindow(view)` / `hub.setWindowView(camera.windowId(), view)` 补上即可；
 - 反过来，只想要界面不落盘：把 `LogConfig::fileLevel` 设为 `LogLevel::Off`。
 
 demo 可直接跑（`createdWindows=0`，只产出日志文件）：
@@ -309,19 +328,24 @@ demo 可直接跑（`createdWindows=0`，只产出日志文件）：
 | `setLevel(LogLevel)` / `level()` | 全局最低级别（总闸），作用于所有窗口（广播 + 专属）与总日志 |
 | `setFileLevel` / `setViewLevel` / `setConsoleLevel` | 落盘 / UI / 控制台**各自**的最低级别（可单独设置） |
 | `setViewMinLevel(LogLevel)` | 统一设置所有视图的“显示过滤”（日志仍保留在视图里，只是不显示） |
+| `setFilePattern(QString)` / `setConsolePattern(QString)` | 运行时修改文件/控制台行格式（spdlog pattern），对已有文件 sink 立即生效 |
+| `setReplayBufferSize(int)` / `replayBufferSize()` | 每个通道保留的最近条数（环形回放缓冲），`0` = 关闭 |
 | `setConsoleEnabled(bool)` / `isConsoleEnabled()` / `isConsoleAttached()` | 运行时开关控制台输出 |
 | `setFlushEachMessage(bool)` / `flushEachMessage()` | 是否每条日志立即落盘 |
 | `setFlushIntervalSeconds(int)` / `flushIntervalSeconds()` | 周期 flush（秒，`0` = 关闭） |
 | `isAsyncLogging()` | 是否异步写入（初始化时决定，运行中不可切换） |
 | `installCrashHandler()` / `isCrashHandlerInstalled()` / `flushOnCrash(reason)` | 崩溃兜底：未处理异常时刷盘 + 写 `!!! CRASH` 记录 |
 | `logFileBytes()` | 当前所有日志文件已写入字节数合计（不含滚动历史文件） |
-| `createLogWindow(parent)` | 按配置创建日志视图控件（应用 `maxViewMessages`） |
-| `createAllLogWindow(parent)` / `setAllLogWindow(view)` / `allLogWindow()` | 总日志视图 |
+| `createLogWindow(parent)` | 按配置创建内置日志视图控件（应用 `maxViewMessages`） |
+| `createAllLogWindow(parent)` / `setAllLogWindow(view)` / `allLogWindow()` | 总日志视图（内置 `LogWindow`） |
+| `setAllLogView(view)` / `allLogView()` | 总日志视图，接受任意 `ILogView`（见下文“自定义日志视图”） |
 | `allLogger()` | 总日志窗口自己的日志通道 |
-| `createWindowLogger(id, view = nullptr)` | 注册一个窗口，返回日志句柄；`view` 传 `nullptr` 表示只落盘不显示 |
-| `setWindowView(id, view)` | 事后绑定/更换视图 |
+| `createWindowLogger(view)` | 自动分配数字 id（`1`、`2`…，只递增；销毁后不复用）并创建窗口；`view` 传 `nullptr` 表示只落盘不显示 |
+| `addWindowView(id, view)` / `removeWindowView(id, view)` | 给同一窗口通道追加/移除视图（一份日志显示在多个窗口；文件仍只有一份） |
+| `setWindowView(id, view)` | 替换该窗口的视图（只保留这一个，任意 `ILogView*`） |
 | `destroyWindowLogger(id)` | 注销窗口（释放文件句柄、断开视图） |
 | `windowIds()` / `hasWindowLogger(id)` | 查询 |
+| `setWindowDisplayName(id, name)` / `windowDisplayName(id)` | 运行时改显示名：视图 `[来源]`、当前窗口日志文件名和文件内容 `%n` 一起改；logger 名/路由 id 不变，空名恢复 id |
 | `logDirectory()` / `logFilePath(id)` | 路径查询 |
 | `flushAll()` | 手动 flush 全部 |
 
@@ -330,13 +354,49 @@ demo 可直接跑（`createdWindows=0`，只产出日志文件）：
 `trace/debug/info/warn/error/critical/log(level, msg)` —— 广播；
 `local()` —— 取专属日志句柄；`setLevel(level)`、`flush()`、`windowId()`、`isValid()`。
 
+带源码位置：`log(level, msg, SourceLocation)` 与 `QTLOG_INFO(wlog, msg)` 等宏
+（宏在调用点自动填 `__FILE__` / `__LINE__` / `__func__`）。
+
 **`qtlog::LogWindow`（日志视图控件）**
 
 `setMaxMessages(n)`、`setMinLevel(level)`、`setAutoScroll(bool)`、`setPaused(bool)`、
 `setToolBarVisible(bool)`、`setShowSource(bool)`、`setShowThread(bool)`、
+`setShowFileLine(bool)`（显示 `(文件:行)`）、`setShowFunction(bool)`（显示 `[函数名]`）、
 `setAlignColumns(bool)`（级别名与来源窗口名是否补到 8 宽，**默认关** = `[INFO] [W1]` 紧凑写法；打开后列对齐）、
 `setLevelColor(level, QColor)`、`setTimestampFormat(QString)`、
 `clearMessages()`、`saveToFile(path)`、`messages()`、`textEdit()`。
+
+**`qtlog::ILogView`（自定义日志视图）**
+
+不想用自带的 `LogWindow` 时，任何控件实现这个接口就能当日志视图（比如表格、自绘、转发到别处）：
+
+| 方法 | 说明 |
+|---|---|
+| `appendMessage(const LogMessage&)` | 追加一条日志（只在 GUI 线程调用） |
+| `clearView()` | 清空显示 |
+| `setViewMinLevel(LogLevel)` | `LogHub::setViewMinLevel()` 的统一入口（只影响显示，不影响落盘） |
+| `setMaxViewMessages(int)` | 可选：`createLogWindow()` 用它套用 `maxViewMessages`，不需要可忽略 |
+
+```cpp
+// 自己的表格视图，完全不是 LogWindow
+class TableLogView : public QTableWidget, public qtlog::ILogView {
+public:
+    void appendMessage(const qtlog::LogMessage &m) override { /* 自己插一行 */ }
+    void clearView() override { setRowCount(0); }
+    void setViewMinLevel(qtlog::LogLevel) override {}
+};
+
+auto &hub = qtlog::LogHub::instance();
+hub.setAllLogView(&table);                                  // 总日志视图
+auto wlog = hub.createWindowLogger(&anotherView);           // 创建窗口时就绑定（自动 id）
+hub.setWindowView(wlog.windowId(), &table);                 // 替换某个窗口的视图
+hub.addWindowView(wlog.windowId(), &thirdView);             // 同一日志追加一个视图
+```
+
+- `allLogView()` 取当前总视图；`allLogWindow()` 只在视图确实是 `LogWindow` 时返回指针，否则返回 `nullptr`；
+- 视图是 QWidget/QObject 时不用管生命周期：控件销毁后自动解绑，队列里还没处理的日志也一并丢弃；
+  **不是 QObject** 的视图（纯 C++ 适配器）必须在销毁前 `setWindowView(id, nullptr)` / `setAllLogView(nullptr)`；
+- 换视图不影响落盘、级别过滤、异步写入 —— 这些都在 LogHub/sink 层，与视图无关。
 
 **`qtlog::LogConfig`**
 
@@ -362,6 +422,113 @@ demo 可直接跑（`createdWindows=0`，只产出日志文件）：
 | `asyncQueueSize` | `8192` | 异步队列容量 |
 | `asyncThreadCount` | `1` | 异步后台线程数 |
 | `maxViewMessages` | `5000` | 每个视图保留的最大条数（`<=0` 不限） |
+| `replayBufferSize` | `2000` | 每个通道保留的最近条数，视图销毁后重新绑定会回放；`0` = 关闭 |
+
+## 源码位置（文件名 / 行号 / 函数名）
+
+用宏记录，位置在调用点展开（`__FILE__` / `__LINE__` / `__func__`）：
+
+```cpp
+QTLOG_INFO(wlog, QStringLiteral("采集完成"));
+QTLOG_LOG(wlog.local(), qtlog::LogLevel::Warn, text);
+QTLOG_DEBUG(hub.allLogger(), QStringLiteral("启动"));
+```
+
+`LogMessage` 会带上 `sourceFile` / `sourceLine` / `sourceFunction`。界面显示默认关闭，
+可以运行时切换（立即重渲染，不影响落盘）：
+
+```cpp
+view->setShowFileLine(true);   // → (ChildWindow.cpp:137)
+view->setShowFunction(true);   // → [sendManual]
+```
+
+文件/控制台 pattern 里也能用 spdlog 的源码位置格式：`%s`（文件名）、`%g`（完整路径）、
+`%#`（行号）、`%!`（函数名）、`%@`（文件:行）。运行时修改：
+
+```cpp
+hub.setFilePattern(QStringLiteral("[%Y-%m-%d %H:%M:%S.%e] [%l] [%n] (%s:%#) %v"));
+hub.setConsolePattern(QStringLiteral("[%H:%M:%S.%e] [%l] (%s:%#) %v"));
+```
+
+注意：不用宏、直接调用 `wlog.info(...)` 时没有源码位置，`%s/%#/%!` 会输出空/0；
+宏的 `logger` 参数可以是 `wlog`、`wlog.local()` 或 `hub.allLogger()`。
+
+
+## 运行时改窗口显示名（文件名 / 内容一起改）
+
+`LogHub::setWindowDisplayName(windowId, displayName)` 会同时改：
+
+- 视图里的 `[来源]`
+- 当前正在写的窗口日志文件名（`<displayName>_<日期>.log`）
+- 文件内容里的 `%n`
+
+```cpp
+auto wlog = hub.createWindowLogger(view);   // 自动分配数字 id，例如 "1"
+const QString id = wlog.windowId();         // 固定 id，用于 logger 名/路由
+hub.setWindowDisplayName(id, QStringLiteral("相机1")); // 显示名 → [相机1]，文件 相机1_<日期>.log
+QTLOG_INFO(wlog, QStringLiteral("开始采集"));
+
+hub.setWindowDisplayName(id, QString());    // 显示名恢复为 id
+```
+
+- **id 固定、数字递增**：`createWindowLogger(view)` 自动分配 `1`、`2`…，只递增；窗口销毁后序号也不回收。
+  显示名只影响 UI 和文件名，id 始终用于 logger 名、窗口句柄和路由。
+- **logger 名（路由 id）不变**：仍是数字 id（例如 `"1"`），窗口句柄、`windowIds()`、`destroyWindowLogger()` 都不受影响。
+- **当前文件重命名**：把最新的 `<旧显示名>_<日期>.log` 改名为 `<新显示名>_<日期>.log`；
+  历史滚动文件（`.1.log` / `.2.log` …）保留原名，改名后新产生的滚动文件按新名。
+- **文件内容 `%n`** 也换成显示名；专属日志是 `<displayName>.local`。
+- **总日志文件** `ALL_<日期>.log` 的文件名不变，但内容里的 `%n` 同样使用显示名。
+- 目标文件已存在或重命名失败时：旧文件保留，新日志写入新名字文件，不覆盖、不丢日志。
+- 显示名不能与 `ALL` 或其它窗口的文件名冲突；冲突时改名被忽略并打 `qWarning`。
+- 已绑定的内置 `LogWindow` 会立即刷新历史消息；自定义 `ILogView` 的历史由它自己决定，
+  新消息会带新名（`LogMessage::sourceName`）。
+- 显示名只保存在当前进程内，重启后恢复为窗口 id；需要持久化就自己保存配置并在启动时重新设置。
+- 控制台 pattern 的 `%n` 仍使用 logger 名（控制台不是落盘文件）；需要一致可把 `%n` 从 pattern 去掉。
+
+
+## 一个日志显示在多个窗口
+
+同一个窗口日志通道可以绑定多个视图；所有视图收到同一份日志，文件仍然只有该窗口的一份：
+
+```cpp
+auto log = hub.createWindowLogger(viewA);   // 自动数字 id
+const QString id = log.windowId();
+
+auto *viewB = hub.createLogWindow();
+hub.addWindowView(id, viewB);               // viewA / viewB 同时显示；viewB 先回放历史
+
+hub.removeWindowView(id, viewB);            // 只解绑 viewB
+```
+
+- `setWindowView(id, view)` 是“替换”，`addWindowView` 是“追加”；
+- 视图销毁会自动从投递列表移除；非 QObject 视图要在销毁前 `removeWindowView`；
+- 多个视图共享同一个窗口文件；如果每个窗口都要独立文件，需要创建独立通道（不同 id）并自己分发日志；
+- demo 的「窗口 → 为当前窗口再开一个日志视图」可以直接看到同一份日志同时出现在两个窗口。
+
+
+## 视图销毁后的日志回放（环形缓冲）
+
+默认每个通道保留最近 `LogConfig::replayBufferSize`（2000）条；**日志视图被销毁后重新绑定**
+（`setWindowView` / `setAllLogView`）会先把这些历史回放给新视图：
+
+```cpp
+auto log = hub.createWindowLogger(view);            // 自动数字 id
+const QString id = log.windowId();
+log.info("开始采集");
+delete view;                                       // UI 关闭并销毁
+
+auto *view2 = hub.createLogWindow(parent);
+hub.setWindowView(id, view2);                      // 最近 2000 条（含专属日志）自动回放
+```
+
+- 回放发生在绑定视图时，内部用消息序号去重，不会和实时队列里的消息重复；
+- 缓冲按通道保存：总日志通道 + 每个窗口通道；`local()` 专属日志也会回放到本窗口视图；
+- `replayBufferSize = 0` 关闭缓冲（不占额外内存）；日志文件始终完整、不受影响；
+- `destroyWindowLogger(id)` 会销毁该窗口的通道（连同缓冲）；之后重建同 id 只能看到新日志，
+  历史仍在 `<id>_<日期>.log` 里；
+- 视图销毁后 `QtLogSink` 会自动停止投递（不需要手工解绑）；回放只是“尽力恢复最近 N 条”，
+  不是从文件重建完整历史。
+
 
 ## 日志级别：两级过滤 + 视图显示过滤
 
@@ -493,7 +660,7 @@ config.directory = base + "/" + QString::number(QCoreApplication::applicationPid
    不会清空文件，而是退化成继续追加写并停止反复重试 —— 避免"滚动一下把日志全清掉"。
 8. **不要多个模块/进程写同一套日志目录**：静态库 + 多 DLL 会各持一份 `LogHub`（见上文选型章节）；
    多进程则没有跨进程锁。每个进程/模块用自己的目录（或带 pid 的子目录）。
-9. **文件名**：窗口 id 中的 `\ / : * ? " < > |` 与空格会被替换成 `_`。
+9. **文件名**：窗口显示名（默认等于内部 id）中的 `\ / : * ? " < > |` 与空格会被替换成 `_`。
 10. **退出时的行为**：`LogHub` 是"永不析构"的单例（避免 C++ 静态析构顺序问题：spdlog 的 logger 注册表、
    Qt 的全局对象都可能先于它销毁）。推荐在 `main` 结束前显式 `hub.shutdown()`；**不调用也不会崩溃**，
    因为日志是逐条实时落盘的，文件句柄由操作系统回收。
@@ -501,6 +668,28 @@ config.directory = base + "/" + QString::number(QCoreApplication::applicationPid
    否则该 `QWidget` 不会随主窗口销毁。
 
 ## 已验证的行为（在本机实测）
+
+- **Qt5 / Qt6 双版本**：Qt6.8.3（共享库与静态库）+ Qt5.15.2（静态库，VS2026 v143 工具集）均 Debug 构建通过；
+  三种组合的 `--selftest` 都输出 `sourceLocationOk=true`、`displayNameOk=true`、`displayNameFileOk=true`、`replayAfterRebuild=true`，
+  Qt5 的 `selftest-export.txt` 以 UTF-8 读取包含中文（验证 `QTextStream` 编码修复）
+- **源码位置**：`QTLOG_INFO` 记录的日志带 `sourceFile/sourceLine/sourceFunction`；视图打开
+  `setShowFileLine/setShowFunction` 后显示 `(ChildWindow.cpp:137)` 和 `[sendManual]`；
+  W1 视图（勾选“文件:行”）会显示位置；总日志窗口默认不显示，
+  勾选“日志 → 总日志窗口显示源码位置”后才会显示 `(MainWindow.cpp:463)`
+- **运行时改名**：`setWindowDisplayName("W1", "相机1")` 后 W1 视图的 `[来源]`、
+  当前日志文件名 `相机1_2026-...log`、文件行里的 `%n` 都变成 `[相机1]`
+  （`displayNameOk=true`、`displayNameFileOk=true`）；恢复空名后文件回到 `W1_...log`；
+  历史滚动文件保留原名
+- **数字 id / 显示名分离**：`--selftest` 中窗口内部 id 为 `1,2`，关闭 W3 后再建窗口得到 `4`
+  （序号只递增、不复用 3）；显示名默认 `W1/W2/W4`，可随时改
+- **改名后的滚动**：改名时只重命名当前最新文件；改名后新产生的滚动文件按新显示名，
+  改名之前已经产生的 `.1.log` / `.2.log` 保持原名。
+  `--max-file-lines 5` 实测：改名期间产生 `相机1_...1.log` / `.2.log`，
+  改名前的 `W1_...1.log`～`.4.log` 原样保留（`displayNameRollOk=true`）
+- **中文文件名/目录**：`PathUtil` 在 Windows 下用本地代码页打开 spdlog 窄路径，
+  避免“相机1”被写成“鐩告満1”
+- **环形回放**：销毁 W1 的日志视图再重建、重新 `setWindowView`，新视图立即回放 10~11 条历史
+  （`replayAfterRebuild=true`、`replayTimeOk=true`）；总日志窗口也有“重建总日志窗口（验证回放）”菜单
 
 - MSVC 19.51（VS2026 工具链）+ Qt 6.11.1 + spdlog 1.17.0，`/W4` 无警告编译通过；
   **静态库与动态库两种构建 × Debug/Release 四种组合都构建并跑过**（`build/` 与 `build-shared/`）
@@ -532,8 +721,8 @@ config.directory = base + "/" + QString::number(QCoreApplication::applicationPid
 - **Debug 库名带 `d`**：Debug 生成/安装 `qtlogd.lib`，Release 为 `qtlog.lib`；
   用 Release CRT（`/MD`）混链 Debug 库会立刻 `LNK2038`（`RuntimeLibrary`、`_ITERATOR_DEBUG_LEVEL` 不匹配）
 - **多 DLL 场景**（`samples/multidll/`：exe + 2 个插件 DLL）：
-  - 静态库：`registeredWindows=MainExe`（主程序**看不到**插件登记的窗口），插件日志落到 `<exe>/logs`（另一份默认配置）
-  - 动态库：`registeredWindows=MainExe,PluginA,PluginB`，三个模块的日志进同一个 `ALL_<日期>.log`，滚动正常
+  - 静态库：`registeredWindows=1`（主程序**看不到**插件登记的窗口），插件日志落到 `<exe>/logs`（另一份默认配置）
+  - 动态库：`registeredWindows=1,2,3`（显示名 `MainExe` / `PluginA` / `PluginB`，顺序不保证），三个模块的日志进同一个 `ALL_<日期>.log`，滚动正常
 - **文件被占用时的滚动**：`rename` 失败不再清空文件，改为继续追加并停止反复重试
   （多个模块/进程写同一文件时会遇到，属于设计上的禁止用法）
 - **零窗口模式**：`--headless`（不创建任何窗口/视图、连 `initialize()` 都不调）→

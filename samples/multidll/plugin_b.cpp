@@ -9,7 +9,12 @@ extern "C" void multidll_plugin_b_run()
 {
     qtlog::LogHub &hub = qtlog::LogHub::instance();
 
-    static qtlog::WindowLogger logger = hub.createWindowLogger(QStringLiteral("PluginB"), nullptr);
+    static qtlog::WindowLogger logger = hub.createWindowLogger(nullptr);
+    static const bool initialized = [&hub] {
+        hub.setWindowDisplayName(logger.windowId(), QStringLiteral("PluginB"));
+        return true;
+    }();
+    (void)initialized;
 
     ++g_counter;
     logger.info(QStringLiteral("PluginB: 广播 #%1（来自插件 DLL B）").arg(g_counter));

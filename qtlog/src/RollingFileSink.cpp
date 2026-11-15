@@ -1,5 +1,7 @@
 #include "RollingFileSink.h"
 
+#include <string>
+
 #include <QFile>
 #include <QFileInfo>
 
@@ -36,8 +38,12 @@ qint64 countNewlines(const QString &path)
 
 } // namespace
 
-RollingFileSink::RollingFileSink(Options options, const QString &pattern)
+RollingFileSink::RollingFileSink(Options options,
+                                 const QString &pattern,
+                                 std::shared_ptr<DisplayNameMap> displayNames)
     : options_(std::move(options))
+    , baseName_(options_.baseName)
+    , displayNames_(std::move(displayNames))
     , file_(std::make_unique<spdlog::details::file_helper>())
 {
     if (!pattern.isEmpty()) {
@@ -71,7 +77,9 @@ QString RollingFileSink::predictFilePath(const Options &options, const QDate &da
 
 QString RollingFileSink::pathForLocked(const QDate &date, int index) const
 {
-    return predictFilePath(options_, date, index);
+    Options options = options_;
+    options.baseName = baseName_;
+    return predictFilePath(options, date, index);
 }
 
 QString RollingFileSink::currentFilePath() const
@@ -84,6 +92,63 @@ qint64 RollingFileSink::bytesInCurrentFile()
 {
     std::lock_guard<std::mutex> lock(mutex_);
     return currentBytes_;
+}
+
+void RollingFileSink::setBaseName(const QString &baseName)
+{
+    const QString newBase = baseName.isEmpty() ? options_.baseName : baseName;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (newBase == baseName_) {
+        return;
+    }
+
+    file_->flush();
+    file_->close();
+
+    currentDate_ = QDate::currentDate();
+    const QString oldBase = baseName_;
+    const QString oldPath = pathForLocked(currentDate_, 0);
+    baseName_ = newBase;
+    const QString newPath = pathForLocked(currentDate_, 0);
+
+    // 只把“当前最新文件”改名到新基础名；滚动历史文件保留原名。
+    // 目标已存在时直接续写目标，旧文件保留（空的旧文件直接删掉），不覆盖、不丢日志。
+    if (oldPath != newPath && QFile::exists(oldPath)) {
+        if (!QFile::exists(newPath)) {
+            QFile::rename(oldPath, newPath);
+        } else if (QFileInfo(oldPath).size() == 0) {
+            QFile::remove(oldPath);
+        }
+    }
+
+    currentBytes_ = QFileInfo(newPath).size();
+    currentLines_ = options_.maxLines > 0 ? countNewlines(newPath) : 0;
+    rollBlocked_ = false;
+
+    try {
+        file_->open(toSpdlogPath(newPath), false);
+    } catch (...) {
+        // 打开新文件失败（目录权限等）：尽量回退到旧名字，避免日志线程写空
+        baseName_ = oldBase;
+        if (oldPath != newPath && !QFile::exists(oldPath) && QFile::exists(newPath)) {
+            QFile::rename(newPath, oldPath);
+        }
+        currentBytes_ = QFileInfo(oldPath).size();
+        currentLines_ = options_.maxLines > 0 ? countNewlines(oldPath) : 0;
+        try {
+            file_->open(toSpdlogPath(oldPath), false);
+        } catch (...) {
+        }
+        std::lock_guard<std::mutex> pathLock(pathMutex_);
+        currentPath_ = oldPath;
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> pathLock(pathMutex_);
+        currentPath_ = newPath;
+    }
 }
 
 // ---------------------------------------------------------------- 打开 / 滚动
@@ -202,7 +267,30 @@ void RollingFileSink::sink_it_(const spdlog::details::log_msg &msg)
     }
 
     spdlog::memory_buf_t buf;
-    formatter_->format(msg, buf);
+    bool replaced = false;
+    if (displayNames_) {
+        // 文件里的 %n 用显示名（专属日志保留 .local 后缀）
+        const QString loggerName = QString::fromUtf8(msg.logger_name.data(),
+                                                     static_cast<int>(msg.logger_name.size()));
+        QString baseId = loggerName;
+        const bool localOnly = baseId.endsWith(QLatin1String(".local"));
+        if (localOnly) {
+            baseId.chop(QLatin1String(".local").size());
+        }
+        const QString displayName = displayNames_->nameFor(baseId);
+        if (!baseId.isEmpty() && displayName != baseId) {
+            const QString target = displayName + (localOnly ? QStringLiteral(".local") : QString());
+            const QByteArray utf8 = target.toUtf8();
+            std::string name(utf8.constData(), static_cast<size_t>(utf8.size()));
+            spdlog::details::log_msg copy = msg;
+            copy.logger_name = spdlog::string_view_t(name.data(), name.size());
+            formatter_->format(copy, buf);
+            replaced = true;
+        }
+    }
+    if (!replaced) {
+        formatter_->format(msg, buf);
+    }
     const auto bytes = static_cast<qint64>(buf.size());
 
     if (needsRollLocked(bytes)) {

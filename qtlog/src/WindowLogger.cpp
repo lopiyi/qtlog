@@ -19,6 +19,11 @@ WindowLogger::WindowLogger(std::shared_ptr<spdlog::logger> broadcast,
 
 void WindowLogger::log(LogLevel level, const QString &message) const
 {
+    log(level, message, SourceLocation{});
+}
+
+void WindowLogger::log(LogLevel level, const QString &message, const SourceLocation &source) const
+{
     const std::shared_ptr<spdlog::logger> &target = local_ ? localLogger_ : broadcast_;
     if (!target) {
         return;
@@ -28,7 +33,9 @@ void WindowLogger::log(LogLevel level, const QString &message) const
         return;
     }
     const QByteArray utf8 = message.toUtf8();
-    target->log(spdLevel, spdlog::string_view_t(utf8.constData(), static_cast<size_t>(utf8.size())));
+    target->log(spdlog::source_loc{source.file, source.line, source.function},
+                spdLevel,
+                spdlog::string_view_t(utf8.constData(), static_cast<size_t>(utf8.size())));
 }
 
 WindowLogger WindowLogger::local() const

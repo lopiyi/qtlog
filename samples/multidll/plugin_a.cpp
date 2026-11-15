@@ -10,7 +10,12 @@ extern "C" void multidll_plugin_a_run()
     qtlog::LogHub &hub = qtlog::LogHub::instance();
 
     // 插件 DLL 里静态持有日志句柄是安全的（句柄是值语义，内部 shared_ptr）
-    static qtlog::WindowLogger logger = hub.createWindowLogger(QStringLiteral("PluginA"), nullptr);
+    static qtlog::WindowLogger logger = hub.createWindowLogger(nullptr);
+    static const bool initialized = [&hub] {
+        hub.setWindowDisplayName(logger.windowId(), QStringLiteral("PluginA"));
+        return true;
+    }();
+    (void)initialized;
 
     ++g_counter;
     logger.info(QStringLiteral("PluginA: 广播 #%1（来自插件 DLL A）").arg(g_counter));

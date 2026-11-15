@@ -5,7 +5,8 @@ project(qtlog-demo
     DESCRIPTION "Qt6 + spdlog 多窗口日志系统（可复用库 qtlog + MDI 示例）"
     LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+# 代码本身没有用到 C++20 特性，用 C++17 可以同时兼容 Qt 6 与 Qt 5.15。
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -28,6 +29,17 @@ if(NOT QTLOG_SPDLOG_DIR)
         endif()
     endforeach()
 endif()
+
+# Qt 版本选择放在顶层，让 qtlog、demo、samples 的 AUTOMOC 都能找到同一套 Qt。
+# 构建 Qt5 版本时把 CMAKE_PREFIX_PATH 指向 Qt5 安装目录即可。
+find_package(Qt6 QUIET COMPONENTS Widgets)
+if(Qt6_FOUND)
+    set(QTLOG_QT_VERSION_MAJOR 6)
+else()
+    find_package(Qt5 REQUIRED COMPONENTS Widgets)
+    set(QTLOG_QT_VERSION_MAJOR 5)
+endif()
+message(STATUS "qtlog: 使用 Qt${QTLOG_QT_VERSION_MAJOR}")
 
 add_subdirectory(qtlog)
 add_subdirectory(demo)

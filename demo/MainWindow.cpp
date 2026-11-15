@@ -8,6 +8,7 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -74,13 +75,32 @@ void MainWindow::buildUi()
 {
     // ---------------- 菜单 ----------------
     QMenu *windowMenu = menuBar()->addMenu(tr("窗口(&W)"));
-    windowMenu->addAction(tr("新建窗口"), QKeySequence::New, this, &MainWindow::newChildWindow);
-    windowMenu->addAction(tr("关闭当前窗口"), QKeySequence::Close, this, &MainWindow::closeCurrentWindow);
+    QAction *newAction = windowMenu->addAction(tr("新建窗口"), this, &MainWindow::newChildWindow);
+    newAction->setShortcut(QKeySequence::New);
+    QAction *closeAction = windowMenu->addAction(tr("关闭当前窗口"), this, &MainWindow::closeCurrentWindow);
+    closeAction->setShortcut(QKeySequence::Close);
+    windowMenu->addAction(tr("为当前窗口再开一个日志视图"), this, &MainWindow::openViewForCurrentWindow);
     windowMenu->addAction(tr("显示总日志窗口"), this, &MainWindow::showAllLogWindow);
+    windowMenu->addAction(tr("重建总日志窗口（验证回放）"), this, &MainWindow::rebuildAllLogWindow);
     windowMenu->addSeparator();
-    windowMenu->addAction(tr("退出"), QKeySequence::Quit, this, &QWidget::close);
+    QAction *quitAction = windowMenu->addAction(tr("退出"), this, [this] { close(); });
+    quitAction->setShortcut(QKeySequence::Quit);
 
     QMenu *logMenu = menuBar()->addMenu(tr("日志(&L)"));
+
+    allLogSourceAction_ = logMenu->addAction(tr("总日志窗口显示源码位置"));
+    allLogSourceAction_->setCheckable(true);
+    allLogSourceAction_->setChecked(false); // 默认不显示，避免总窗口每行都带 (文件:行)
+    allLogSourceAction_->setToolTip(tr("控制总日志窗口里的 (文件:行) 与 [函数名]；子窗口用各自的“源码位置”复选框"));
+    connect(allLogSourceAction_, &QAction::toggled, this, [this](bool on) {
+        if (!allLogSub_) {
+            return;
+        }
+        if (auto *view = qobject_cast<qtlog::LogWindow *>(allLogSub_->widget())) {
+            view->setShowFileLine(on);
+            view->setShowFunction(on);
+        }
+    });
 
     consoleAction_ = logMenu->addAction(tr("输出到控制台"));
     consoleAction_->setCheckable(true);
@@ -233,8 +253,8 @@ void MainWindow::newChildWindow()
 
 QMdiSubWindow *MainWindow::addChildWindow()
 {
-    const QString id = QStringLiteral("W%1").arg(nextId_++);
-    auto *child = new ChildWindow(id, this);
+    auto *child = new ChildWindow(this);
+    const QString id = child->windowId();
     {
         std::lock_guard<std::mutex> lock(registry_->mutex);
         registry_->loggers.insert(id, child->logger());
@@ -266,6 +286,27 @@ void MainWindow::closeCurrentWindow()
     }
 }
 
+void MainWindow::openViewForCurrentWindow()
+{
+    QMdiSubWindow *current = mdi_->currentSubWindow();
+    auto *child = current ? qobject_cast<ChildWindow *>(current->widget()) : nullptr;
+    if (!child) {
+        return;
+    }
+
+    // 同一个窗口日志通道绑定第二个视图：两份视图显示同一份日志，文件仍只有一份
+    qtlog::LogHub &hub = qtlog::LogHub::instance();
+    qtlog::LogWindow *view = hub.createLogWindow(this);
+    hub.addWindowView(child->windowId(), view);
+    view->setWindowTitle(tr("%1 的另一个视图").arg(hub.windowDisplayName(child->windowId())));
+
+    QMdiSubWindow *sub = mdi_->addSubWindow(view);
+    sub->setAttribute(Qt::WA_DeleteOnClose, true);
+    sub->resize(620, 400);
+    sub->show();
+    mdi_->setActiveSubWindow(sub);
+}
+
 QMdiSubWindow *MainWindow::ensureAllLogWindow()
 {
     if (allLogSub_) {
@@ -274,6 +315,10 @@ QMdiSubWindow *MainWindow::ensureAllLogWindow()
 
     // 用中枢提供的工厂创建视图（会应用 LogConfig::maxViewMessages 等配置）
     qtlog::LogWindow *view = qtlog::LogHub::instance().createAllLogWindow(this);
+    // 源码位置由“日志 → 总日志窗口显示源码位置”菜单控制，默认关闭
+    const bool showSource = allLogSourceAction_ && allLogSourceAction_->isChecked();
+    view->setShowFileLine(showSource);
+    view->setShowFunction(showSource);
 
     allLogSub_ = mdi_->addSubWindow(view);
     allLogSub_->setWindowTitle(tr("总日志窗口（所有窗口的广播日志 + 全局日志）"));
@@ -289,6 +334,19 @@ void MainWindow::showAllLogWindow()
     sub->show();
     sub->raise();
     mdi_->setActiveSubWindow(sub);
+}
+
+void MainWindow::rebuildAllLogWindow()
+{
+    if (allLogSub_) {
+        // 默认 WA_DeleteOnClose=false（close 只是隐藏），这里显式销毁以验证环形回放
+        allLogSub_->setAttribute(Qt::WA_DeleteOnClose, true);
+        delete allLogSub_;
+        allLogSub_ = nullptr;
+    }
+    showAllLogWindow();
+    QTLOG_INFO(qtlog::LogHub::instance().allLogger(),
+               QStringLiteral("总日志窗口已销毁并重建（历史应回放）"));
 }
 
 // ---------------------------------------------------------------- 全局开关
@@ -355,7 +413,7 @@ void MainWindow::tickFromWorker(const std::shared_ptr<LoggerRegistry> &registry)
 void MainWindow::startSelfTest(int seconds)
 {
     ensureAllLogWindow();
-    while (nextId_ <= 3) {
+    while (childWindowCount() < 3) {
         addChildWindow(); // 保证 3 个业务窗口
     }
 
@@ -379,9 +437,24 @@ void MainWindow::startSelfTest(int seconds)
     });
     QTimer::singleShot(1600, this, &MainWindow::writeSelfTestReport);
 
+    // W3 销毁后再建一个窗口：数字 id 只递增、不复用（新窗口应为 4）
+    QTimer::singleShot(1000, this, [this] { addChildWindow(); });
+
     if (seconds > 0) {
         QTimer::singleShot(seconds * 1000, QApplication::instance(), &QCoreApplication::quit);
     }
+}
+
+int MainWindow::childWindowCount() const
+{
+    int count = 0;
+    const QList<QMdiSubWindow *> subs = mdi_->subWindowList();
+    for (QMdiSubWindow *sub : subs) {
+        if (qobject_cast<ChildWindow *>(sub->widget())) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 QMdiSubWindow *MainWindow::findSubWindowFor(const QString &windowId) const
@@ -389,7 +462,9 @@ QMdiSubWindow *MainWindow::findSubWindowFor(const QString &windowId) const
     const QList<QMdiSubWindow *> subs = mdi_->subWindowList();
     for (QMdiSubWindow *sub : subs) {
         if (auto *child = qobject_cast<ChildWindow *>(sub->widget())) {
-            if (child->windowId() == windowId) {
+            // 内部 id 是数字；调用方也可能用显示名（demo 默认 W1/W2…）
+            if (child->windowId() == windowId
+                || qtlog::LogHub::instance().windowDisplayName(child->windowId()) == windowId) {
                 return sub;
             }
         }
@@ -398,12 +473,153 @@ QMdiSubWindow *MainWindow::findSubWindowFor(const QString &windowId) const
 }
 
 /// 把视图层的结果写进日志目录，便于自动化核对（GUI 子系统下 stdout 通常不可用）
-void MainWindow::writeSelfTestReport() const
+void MainWindow::writeSelfTestReport()
 {
     qtlog::LogHub &hub = qtlog::LogHub::instance();
 
+    // ---- 自动验证：视图销毁重建后的环形回放 + 宏记录的源码位置 ----
+    bool replayOk = false;
+    bool replayTimeOk = false;
+    int reopenedMessages = 0;
+    bool sourceLocationOk = false;
+    bool displayNameOk = false;
+    bool displayNameFileOk = false;
+    bool displayNameRollOk = false;
+    bool multiViewOk = false;
+    QString sourceFile;
+    QString sourceFunction;
+    int sourceLine = 0;
+
+    if (QMdiSubWindow *sub = findSubWindowFor(QStringLiteral("W1"))) {
+        if (auto *child = qobject_cast<ChildWindow *>(sub->widget())) {
+            const QString windowId = child->windowId();
+
+            // 1) 销毁视图 → 重建 → 重新绑定：应回放环形缓冲里的历史
+            child->rebuildLogView();
+            if (child->logView()) {
+                const QVector<qtlog::LogMessage> replayed = child->logView()->messages();
+                reopenedMessages = static_cast<int>(replayed.size());
+                replayOk = reopenedMessages > 0;
+                // 回放出来的历史必须带有效时间戳
+                replayTimeOk = !replayed.isEmpty() && replayed.first().time.isValid();
+            }
+
+            // 2) 在调用点用宏打一条日志，验证源码位置真的被填上
+            QTLOG_INFO(child->logger(), QStringLiteral("selftest-source-location"));
+            QCoreApplication::processEvents();
+
+            if (child->logView()) {
+                const QVector<qtlog::LogMessage> messages = child->logView()->messages();
+                for (int i = static_cast<int>(messages.size()) - 1; i >= 0; --i) {
+                    const qtlog::LogMessage &message = messages.at(i);
+                    if (message.text == QStringLiteral("selftest-source-location")) {
+                        sourceFile = message.sourceFile;
+                        sourceFunction = message.sourceFunction;
+                        sourceLine = message.sourceLine;
+                        sourceLocationOk = !sourceFile.isEmpty() && sourceLine > 0
+                                           && !sourceFunction.isEmpty();
+                        break;
+                    }
+                }
+            }
+
+            // 3) 同一个日志通道绑定第二个视图：两个视图都应收到同一条日志
+            auto *secondView = hub.createLogWindow();
+            hub.addWindowView(windowId, secondView);
+            QTLOG_INFO(child->logger(), QStringLiteral("selftest-multi-view"));
+            QCoreApplication::processEvents();
+            bool firstHas = false;
+            bool secondHas = false;
+            if (child->logView()) {
+                const QVector<qtlog::LogMessage> messages = child->logView()->messages();
+                for (const qtlog::LogMessage &message : messages) {
+                    if (message.text == QStringLiteral("selftest-multi-view")) {
+                        firstHas = true;
+                        break;
+                    }
+                }
+            }
+            const QVector<qtlog::LogMessage> secondMessages = secondView->messages();
+            for (const qtlog::LogMessage &message : secondMessages) {
+                if (message.text == QStringLiteral("selftest-multi-view")) {
+                    secondHas = true;
+                    break;
+                }
+            }
+            multiViewOk = firstHas && secondHas;
+            hub.removeWindowView(windowId, secondView);
+            delete secondView;
+
+            // 4) 运行时改显示名：视图、窗口日志文件名、文件内容里的 %n 一起改
+            const QString originalDisplayName = hub.windowDisplayName(windowId);
+            const QString testDisplayName = QStringLiteral("相机1");
+            hub.setWindowDisplayName(windowId, testDisplayName);
+            const QString renamedPath = hub.logFilePath(windowId);
+            QTLOG_INFO(child->logger(), QStringLiteral("selftest-display-name"));
+            QCoreApplication::processEvents();
+            // 只有在 --max-file-lines > 0 时才额外写日志触发滚动，
+            // 用来验证“改名后新产生的滚动文件用新名”
+            const int rollLines = hub.config().maxFileLines;
+            if (rollLines > 0) {
+                for (int i = 0; i < rollLines * 2; ++i) {
+                    QTLOG_INFO(child->logger(), QStringLiteral("selftest-display-roll-%1").arg(i));
+                }
+            }
+            hub.flushAll();
+            if (child->logView()) {
+                const QVector<qtlog::LogMessage> messages = child->logView()->messages();
+                for (int i = static_cast<int>(messages.size()) - 1; i >= 0; --i) {
+                    const qtlog::LogMessage &message = messages.at(i);
+                    if (message.text == QStringLiteral("selftest-display-name")) {
+                        displayNameOk = message.sourceName == testDisplayName
+                                        && message.windowId == windowId;
+                        break;
+                    }
+                }
+            }
+
+            // 当前日志文件应叫 <显示名>_<日期>.log，且文件内容里的 %n 也是显示名。
+            // 发生滚动时 marker 可能已经在 .1.log 里，所以要查所有 <显示名>_*.log。
+            const QStringList renamedFiles = QDir(hub.logDirectory()).entryList(
+                {testDisplayName + QStringLiteral("_*.log")}, QDir::Files);
+            bool markerFound = false;
+            for (const QString &fileName : renamedFiles) {
+                QFile renamedFile(QDir(hub.logDirectory()).filePath(fileName));
+                if (renamedFile.open(QIODevice::ReadOnly)) {
+                    const QString content = QString::fromUtf8(renamedFile.readAll());
+                    if (content.contains(QStringLiteral("[%1] selftest-display-name").arg(testDisplayName))) {
+                        markerFound = true;
+                        break;
+                    }
+                }
+            }
+            displayNameFileOk =
+                QFileInfo(renamedPath).fileName().startsWith(testDisplayName + QLatin1Char('_'))
+                && markerFound;
+
+            hub.setWindowDisplayName(windowId, originalDisplayName); // 恢复默认显示名
+            displayNameFileOk = displayNameFileOk
+                && QFileInfo(hub.logFilePath(windowId))
+                       .fileName().startsWith(originalDisplayName + QLatin1Char('_'));
+
+            if (rollLines > 0) {
+                const QStringList historyFiles = QDir(hub.logDirectory()).entryList(
+                    {testDisplayName + QStringLiteral("_*.log")}, QDir::Files);
+                for (const QString &fileName : historyFiles) {
+                    if (fileName.contains(QStringLiteral(".1.log"))) {
+                        displayNameRollOk = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     QString report;
     QTextStream out(&report);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    out.setCodec("UTF-8"); // Qt5 默认本地编码（中文 Windows 为 GBK）
+#endif
     out << "registeredWindows=" << hub.windowIds().join(QLatin1Char(',')) << '\n';
     out << "consoleEnabled=" << (hub.isConsoleEnabled() ? "true" : "false") << '\n';
     out << "consoleAttached=" << (qtlog::LogHub::isConsoleAttached() ? "true" : "false") << '\n';
@@ -414,6 +630,17 @@ void MainWindow::writeSelfTestReport() const
     out << "asyncLogging=" << (hub.isAsyncLogging() ? "true" : "false")
         << " flushEachMessage=" << (hub.flushEachMessage() ? "true" : "false")
         << " flushIntervalSeconds=" << hub.flushIntervalSeconds() << '\n';
+    out << "sourceLocationOk=" << (sourceLocationOk ? "true" : "false")
+        << " sourceFile=" << sourceFile
+        << " sourceLine=" << sourceLine
+        << " sourceFunction=" << sourceFunction << '\n';
+    out << "displayNameOk=" << (displayNameOk ? "true" : "false") << '\n';
+    out << "displayNameFileOk=" << (displayNameFileOk ? "true" : "false") << '\n';
+    out << "displayNameRollOk=" << (displayNameRollOk ? "true" : "false") << '\n';
+    out << "multiViewOk=" << (multiViewOk ? "true" : "false") << '\n';
+    out << "replayAfterRebuild=" << (replayOk ? "true" : "false")
+        << " reopenedMessages=" << reopenedMessages
+        << " replayTimeOk=" << (replayTimeOk ? "true" : "false") << '\n';
 
     if (qtlog::LogWindow *allView = hub.allLogWindow()) {
         bool hasLocalOnly = false;
@@ -459,6 +686,8 @@ void MainWindow::writeSelfTestReport() const
         if (htmlView.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             htmlView.write(allView->textEdit()->document()->toHtml().toUtf8());
         }
+        // 导出纯文本，验证 Qt5 下 QTextStream 的 UTF-8 编码（中文不乱码）
+        allView->saveToFile(hub.logDirectory() + QStringLiteral("/selftest-export.txt"));
     }
 }
 
@@ -470,7 +699,7 @@ void MainWindow::runBenchmark(int linesPerThread, int threadCount)
     qtlog::LogHub &hub = qtlog::LogHub::instance();
     hub.setViewLevel(qtlog::LogLevel::Off); // 只测落盘：不要把日志投递到界面
 
-    while (nextId_ <= 4) {
+    while (childWindowCount() < 4) {
         addChildWindow();
     }
 
@@ -527,6 +756,9 @@ void MainWindow::runBenchmark(int linesPerThread, int threadCount)
 
     QString report;
     QTextStream out(&report);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    out.setCodec("UTF-8"); // Qt5 默认本地编码（中文 Windows 为 GBK）
+#endif
     out << "asyncLogging=" << (hub.isAsyncLogging() ? "true" : "false") << '\n';
     out << "flushEachMessage=" << (hub.flushEachMessage() ? "true" : "false")
         << " flushIntervalSeconds=" << hub.flushIntervalSeconds() << '\n';
