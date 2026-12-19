@@ -5,10 +5,12 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include "qtlog/ILogView.h"
 #include "qtlog/LogConfig.h"
 #include "qtlog/LogLevel.h"
+#include "qtlog/LoggerOptions.h"
 #include "qtlog/WindowLogger.h"
 #include "qtlog/qtlog_export.h"
 
@@ -128,6 +130,29 @@ public:
     bool hasWindowLogger(const QString &windowId) const;
     QStringList windowIds() const;
 
+    // ---------------- 稳定 ID 多级日志通道 ----------------
+    /// 创建或复用稳定 ID 通道。
+    ///  - 首次创建：parentId 必须已存在；parentMinLevel 是向直接父级传播的最低级别；
+    ///    displayName 决定可读文件名（清洗后），空则回退为 id。
+    ///  - 相同 ID、父级、门槛、显示名重复获取：返回同一通道的有效句柄，复用写入器/文件/缓冲，
+    ///    不重复发 windowLoggerCreated；view 非空且未绑定过时按 addWindowView 语义追加并回放。
+    ///  - 相同 ID 但配置不一致、ID 非法、父级不存在/自挂载/循环、文件名冲突、打开文件失败：
+    ///    返回无效句柄，error 给出原因；不修改旧通道，不留半注册状态。
+    WindowLogger getOrCreateLogger(const LoggerOptions &options, QString *error = nullptr);
+    /// 查询已创建的通道；不初始化、不分配资源。ALL 返回根通道句柄（已初始化时），未知 ID 返回无效句柄。
+    WindowLogger logger(const QString &id) const;
+    /// 直属父级 ID；根 ALL 与未知 ID 返回空字符串（可用 hasWindowLogger/logger 区分）。
+    QString parentId(const QString &id) const;
+    /// 只返回直接子级（按创建顺序）；根 ALL 返回全部顶层通道；未知 ID/叶子返回空列表。
+    QStringList children(const QString &id) const;
+    /// 可诊断失败的销毁入口：有子通道时拒绝（保留整棵树）；成功后稳定通道的旧句柄失效。
+    /// ALL 根不能单独销毁（走 shutdown()）。
+    bool tryDestroyWindowLogger(const QString &id, QString *error = nullptr);
+    /// 安全改名（稳定 ID 通道必须走这条路径）：保留 ID、父级、句柄与视图；
+    /// 当前活动文件同步改名，历史归档不改名；目标被其它通道占用或已有同名文件/归属不明时拒绝，
+    /// 失败时原显示名、注册信息与 logFilePath 保持不变。displayName 为空表示恢复为 id。
+    bool renameWindowLogger(const QString &id, const QString &displayName, QString *error = nullptr);
+
     // ---------------- 窗口显示名 ----------------
     /// 设置窗口显示名（默认等于窗口 id）。视图里的 [来源]、窗口日志文件名
     /// 和文件内容里的 %n 都会使用显示名；logger 名（路由 id）保持不变。
@@ -159,8 +184,19 @@ private:
     bool initializeLocked();
     /// 内部使用：id 由 createWindowLogger(ILogView*) 自动分配，不对外暴露
     WindowLogger createWindowLogger(const QString &windowId, ILogView *view);
-    WindowLogger createWindowLoggerLocked(const QString &windowId, ILogView *view);
-    bool destroyWindowLoggerLocked(const QString &windowId);
+    WindowLogger createWindowLoggerLocked(const QString &windowId,
+                                          ILogView *view,
+                                          QVector<LogMessage> *replayOut);
+    WindowLogger createEntryLocked(const LoggerOptions &options,
+                                   bool stable,
+                                   QVector<LogMessage> *replayOut,
+                                   bool *created,
+                                   QString *error);
+    void retireEntry(const std::shared_ptr<WindowEntry> &entry);
+    bool renameWindowLoggerInternal(const QString &id,
+                                    const QString &displayName,
+                                    bool strict,
+                                    QString *error);
     QString filePathForLocked(const QString &windowId) const;
 
     std::unique_ptr<Impl> impl_;

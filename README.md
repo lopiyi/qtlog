@@ -10,7 +10,7 @@
 | 日志通道 | 写法 | 本窗口视图 | 本窗口文件 | 总日志窗口 | 总文件 | 控制台 |
 |---|---|---|---|---|---|---|
 | **广播日志** | `wlog.info(...)` | ✅ | ✅ `W1_<日期>.log` | ✅（带 `[W1]` 来源） | ✅ `ALL_<日期>.log` | ✅ 若开关打开 |
-| **专属日志** | `wlog.local().info(...)` | ✅（标记 `(private)`） | ✅ `W1_<日期>.log` | ❌ | ❌ | ✅ 若开关打开 |
+| **专属日志** | `wlog.local().info(...)` | ✅（标记 `(private)`） | ✅ `W1_<日期>.log` | ❌ | ❌ | ❌ |
 | **总日志窗口自己的日志** | `hub.allLogger().info(...)` | ✅ | ✅ `ALL_<日期>.log` | ✅（只出现一次，不二次广播） | ✅ | ✅ 若开关打开 |
 
 - 所有日志都会**按级别着色**（视图与控制台）、**每条立即 flush 到磁盘**、**视图里自动标注来源窗口**（`[W1]`）。
@@ -21,6 +21,86 @@
 - **自动滚动**：单个文件超过 `maxFileSize`（字节）或 `maxFileLines`（行）时，当前文件被滚成
   `<窗口id>_yyyy-MM-dd.1.log`，历史依次后移（数字越小越新），只保留 `maxHistoryFiles` 个。
 - 日志文件名使用窗口显示名（默认等于内部 id）；显示名里的非法文件名字符替换为 `_`。
+
+## 多级日志挂载与文件复用（稳定 ID 通道）
+
+除了旧的 `createWindowLogger(view)` 自动数字通道，库新增了由调用方提供稳定 ID 的父子日志通道树。
+业务只在源通道写一次，每个目标只投递/落盘/显示一次：
+
+```text
+ALL 总日志
+├─ system
+├─ camera
+└─ flow                     流程总日志
+   ├─ flow.<稳定ID-A>
+   └─ flow.<稳定ID-B>
+      └─ …                   可继续挂任意深度
+```
+
+### 创建、获取与查询
+
+```cpp
+qtlog::LoggerOptions opts;
+opts.id = QStringLiteral("flow");
+opts.displayName = QStringLiteral("流程总日志");
+opts.parentId = QStringLiteral("ALL");                 // 默认值
+opts.parentMinLevel = qtlog::LogLevel::Trace;          // 默认向上放行全部级别
+QString error;
+auto flow = hub.getOrCreateLogger(opts, &error);
+
+qtlog::LoggerOptions item;
+item.id = QStringLiteral("flow.") + stableFlowId;
+item.displayName = QStringLiteral("流程_定位项目_Dry在线检出_8a32bc16");
+item.parentId = QStringLiteral("flow");
+item.parentMinLevel = qtlog::LogLevel::Info;           // 可选：只向父级传播 Info 及以上
+auto proc = hub.getOrCreateLogger(item, &error);
+```
+
+- `getOrCreateLogger`：相同 ID + 相同父级 + 相同 `parentMinLevel` + 相同当前显示名重复获取，返回同一通道句柄，复用写入器/文件/回放缓冲，只发一次 `windowLoggerCreated`，不发销毁信号；不会隐式改名/改挂。新建时可传初始 `ILogView*`，重复获取时传新视图等价于 `addWindowView`（回放一次），传 `nullptr` 不解绑已有视图。
+- 失败（非法/空白 ID、ID 为 `ALL` 或以 `.local` 结尾、父级不存在/为空、自挂载、循环、配置冲突、文件基名冲突、打开文件失败）返回无效句柄和 `error` 原因，不修改旧通道、不留半注册状态。稳定 ID 与旧数字通道共用命名空间，不能覆盖已存在通道。
+- 查询：`logger(id)`（不初始化、不分配资源；未知/已销毁返回无效；`ALL` 返回根句柄）、`parentId(id)`（根/未知返回空串）、`children(id)`（只返回直接子级，按创建顺序；`children("ALL")` 返回全部顶层通道）、`hasWindowLogger(id)`（已初始化时 `ALL` 为 true）、`windowIds()`（不含 `ALL`）。
+
+### 广播与级别规则
+
+| 操作 | A | B | flow | ALL | 控制台 |
+|---|---:|---:|---:|---:|---:|
+| `A.info` | 1 | 0 | 1 | 1 | 1 |
+| `B.info` | 0 | 1 | 1 | 1 | 1 |
+| `A.local().info` | 1 | 0 | 0 | 0 | 0 |
+| `flow.info` | 0 | 0 | 1 | 1 | 1 |
+| `flow.local().info` | 0 | 0 | 1 | 0 | 0 |
+| `allLogger().info` | 0 | 0 | 0 | 1 | 1 |
+
+- 只向上传播，不向子级/兄弟/无关分支投递；控制台只在日志到达 `ALL` 后按开关和级别输出一次。`allLogger().local()` 不输出控制台。
+- 先应用全局级别和源 logger 级别；随后每级用自身 `fileLevel`/`viewLevel`/`consoleLevel` 过滤各自输出。每条边的 `parentMinLevel` 依次检查，到某祖先的累计门槛是沿途所有边的最大值；`Off` 表示本级照记、停止向上。祖先主动写日志时的 logger 级别不会过滤子通道传来的日志；实现不会修改共享父级 sink 的 `set_level` 来做单个子通道限制。
+- 时间、原始通道 ID、线程、级别、正文、源码位置（用 `QTLOG_*` 宏时）保留；祖先文件/视图的来源是原始写入通道。相同正文连续写两次会保留两条，去重只针对重复投递路径，不按文本/时间去重。
+- 视图有无、视图过滤、解绑、回放都不影响文件或其他祖先；回放只读该通道视图 Sink 的环形缓冲并直接追加，不落盘、不再次广播。
+
+### 显示名、文件名、续写与改名
+
+- 稳定 ID 通道的文件基础名取创建时的 `displayName`（空回退 `id`）并清洗：非法路径字符/控制字符/空白换成 `_`，去结尾点和空格，清洗后为空继续回退，Windows 设备保留名（`CON`/`PRN`/`AUX`/`NUL`/`COM1..9`/`LPT1..9`，含带扩展名形式）前加 `_`，禁止目录穿越；基名不能与 `ALL` 同名，活动通道基名大小写不敏感冲突会明确失败，不共用文件。
+- 默认 `truncateOnStart = false`：同一目录/日期/稳定 ID/显示名/配置下，重复获取、关闭重开视图、销毁后同 ID 重建、项目重载都续写原文件，不清空、不产生同名编号副本。稳定通道的 `truncateOnStart = true` 只在本次进程生命周期内该基名首次成功打开时生效，之后重建/重载追加；进程重启按启动配置执行一次。
+- 日期文件名、`maxFileSize`、`maxFileLines`、`maxHistoryFiles` 仍按既有规则滚动；滚动/跨日会产生新的归档文件，历史保留旧名。
+- `renameWindowLogger(id, displayName, &error)` 是稳定通道的安全改名：保留 ID、父级、旧句柄与视图；当前活动文件同步改名，历史归档不改名；目标被其它活动通道占用、已有同名日志文件/归档或改名失败时拒绝，显示名、注册信息、`logFilePath()` 和实际文件保持旧值。稳定通道调用旧的 `setWindowDisplayName` 也会走严格改名；旧数字通道的 `setWindowDisplayName` 保留旧的兼容行为（目标已存在时新日志写新名字文件），需要严格行为时用 `renameWindowLogger`。`displayName` 为空恢复为 ID。
+- 日志文件不因流程删除自动删除；重启续写文件不等于恢复上次进程的内存回放历史。
+
+### 视图回放与销毁规则
+
+- 每个通道独立保存 `replayBufferSize` 条最近消息；`addWindowView` 会先回放该通道最近消息，重复绑定同一视图不重复投递；`setWindowView` 替换视图，`removeWindowView` 只解绑该视图。QObject 视图销毁后自动断开，队列中未处理的投递会被 Qt 丢弃；非 QObject 视图仍需销毁前显式解绑。
+- 视图绑定/解绑/回放不改变通道或文件寿命，也不影响文件、祖先、兄弟。
+- **稳定 ID 通道**销毁：有子通道时 `tryDestroyWindowLogger` / `destroyWindowLogger` 拒绝并保留整棵树；叶子销毁时先与在途写入互斥并置失效、等待已接收的异步消息全部处理完，再解绑视图、flush、移出注册表/父子索引并释放本通道 logger/sink。销毁后旧 `WindowLogger` 副本 `isValid() == false`，写入被忽略，不会写旧文件，也不会污染立即同 ID 重建的新通道；立即重建只有一个写入器，文件按同一基名续写。
+- **旧数字通道 / ALL 根通道**沿用兼容语义：注销后旧副本仍可写自己的旧文件和 ALL，直到最后一个副本释放；`allLogger()` 根通道不能单独 `tryDestroyWindowLogger`，退出统一 `shutdown()`。
+- `shutdown()` 按叶到根释放通道，再释放 ALL、控制台和异步资源，并排空稳定通道已接收的异步任务。`flush()`/`flushAll()` 在异步模式下只是刷新请求，不是完成屏障；销毁通道或 `shutdown()` 才是排空屏障。
+- 管理接口请在 GUI 线程调用；`WindowLogger` 日志方法可复制并在工作线程并发使用。库不持中枢锁调用用户视图代码或发创建/销毁信号。
+
+### 兼容与重编
+
+旧接口（`createWindowLogger(view)`、`allLogger()`、`local()`、`set/add/removeWindowView`、`logFilePath`、级别/回放/滚动/刷新/异步配置、既有信号）全部保留；`createWindowLogger(view)` 默认挂 `ALL`、门槛 `Trace`。旧 `destroyWindowLogger` 保留 `void` 形式，失败时 `qWarning`，新代码建议用 `tryDestroyWindowLogger`。
+
+`WindowLogger` 内部布局已改为共享通道状态，**公共头变更后必须用新头文件重编所有使用者（包括插件、示例、DLL 调用方）**；动态库模式还需重新生成并随程序发布配套的 `qtlog.dll`。公共头仍不需要 spdlog。
+
+完整接口说明、调用示例、测试编号对照、跨进程文件清单和已知限制见
+[docs/qtlog-多级日志接入说明.md](docs/qtlog-多级日志接入说明.md)。分层可执行示例在 `samples/hierarchy/`，自动化测试在 `tests/`。
 
 ## 目录结构
 
@@ -33,6 +113,8 @@ qtlog-demo/
 │   └── CMakeLists.txt    （-DQTLOG_BUILD_SHARED=ON 可编成 qtlogd.dll）
 ├── demo/                 ← MDI 示例程序（主窗口 + 多个子窗口 + 总日志窗口 + 后台线程）
 ├── samples/multidll/     ← 多 DLL 示例：exe + 2 个插件 DLL 共用同一套日志
+├── samples/hierarchy/    ← 多级日志挂载示例：flow + 两个流程子通道 + 相机 + 可切换视图
+├── tests/                ← QTest 自动化测试（T01–T12）
 └── docs/                 ← 新人教程 PPT（qtlog-新人教程.pptx / .pdf）与生成脚本 make_ppt.py
 ```
 
@@ -76,6 +158,18 @@ $env:PATH = 'C:\Qt\6.11.1\msvc2022_64\bin;' + $env:PATH
 .\build\demo\Debug\qtlog_demo.exe --log-dir D:\tmp\logs --max-file-lines 2000 --keep-history 5
 .\build\demo\Debug\qtlog_demo.exe --selftest 8 --log-dir D:\tmp\qtlog-logs   # 无人值守自检
 ```
+
+多级日志分层示例与自动化测试（需要 Qt Test 组件）：
+
+```powershell
+# 配置时确保 -DQTLOG_BUILD_TESTS=ON（默认 ON）、-DQTLOG_BUILD_HIERARCHY_SAMPLE=ON（默认 ON）
+.\out\build\ml2-debug\samples\hierarchy\Debug\qtlog_hierarchy_sample.exe --selftest D:\tmp\hierarchy-logs
+$env:PATH = 'D:\SoftWares\Qt\6.8.3\msvc2022_64\bin;' + $env:PATH
+$env:QT_QPA_PLATFORM = 'offscreen'
+.\out\build\ml2-debug\tests\Debug\qtlog_multilevel_tests.exe -platform offscreen
+```
+
+分层示例 `samples/hierarchy` 提供 flow、两个流程子通道、相机（无关通道）以及一个可在 ALL / flow / A / B / camera 间切换的日志视图。测试覆盖 T01–T12（见 `docs/qtlog-多级日志接入说明.md` 第 6 节）；Unity/CTest 下也可用 `ctest --test-dir out/build/ml2-debug -C Debug --output-on-failure`（需先设置 Qt bin 到 PATH）。
 
 可用命令行参数：
 
@@ -343,8 +437,12 @@ demo 可直接跑（`createdWindows=0`，只产出日志文件）：
 | `createWindowLogger(view)` | 自动分配数字 id（`1`、`2`…，只递增；销毁后不复用）并创建窗口；`view` 传 `nullptr` 表示只落盘不显示 |
 | `addWindowView(id, view)` / `removeWindowView(id, view)` | 给同一窗口通道追加/移除视图（一份日志显示在多个窗口；文件仍只有一份） |
 | `setWindowView(id, view)` | 替换该窗口的视图（只保留这一个，任意 `ILogView*`） |
-| `destroyWindowLogger(id)` | 注销窗口（释放文件句柄、断开视图） |
+| `destroyWindowLogger(id)` | 旧式销毁入口；有子通道时拒绝并 `qWarning`，成功后断开视图/移出注册表（稳定 ID 通道旧句柄失效；旧数字通道旧句柄仍可写旧文件） |
 | `windowIds()` / `hasWindowLogger(id)` | 查询 |
+| `getOrCreateLogger(LoggerOptions, error)` | 创建/复用稳定 ID 多级通道；配置冲突或非法挂载返回无效句柄和原因 |
+| `logger(id)` / `parentId(id)` / `children(id)` | 查询通道句柄/直属父级/直接子级（不初始化、不分配资源） |
+| `tryDestroyWindowLogger(id, error)` | 可诊断销毁；有子通道时拒绝，保留整棵树 |
+| `renameWindowLogger(id, displayName, error)` | 安全改名（当前活动文件一起改，历史归档保留；冲突/已有文件拒绝，失败保持旧名与旧路径） |
 | `setWindowDisplayName(id, name)` / `windowDisplayName(id)` | 运行时改显示名：视图 `[来源]`、当前窗口日志文件名和文件内容 `%n` 一起改；logger 名/路由 id 不变，空名恢复 id |
 | `logDirectory()` / `logFilePath(id)` | 路径查询 |
 | `flushAll()` | 手动 flush 全部 |
@@ -418,7 +516,7 @@ hub.addWindowView(wlog.windowId(), &thirdView);             // 同一日志追�
 | `maxHistoryFiles` | `5` | 滚动后保留的历史文件个数（`0` = 不留历史） |
 | `flushEachMessage` | `true` | 每条日志立即落盘（实时写盘） |
 | `flushIntervalSeconds` | `0` | 周期性 flush 间隔（秒），`0` = 关闭 |
-| `asyncLogging` | `false` | 异步写入（spdlog `async_logger` + 线程池），需在 `initialize()` 前配置 |
+| `asyncLogging` | `false` | 异步写入；旧通道用 spdlog `async_logger`，稳定 ID 通道用库内按通道排队的分发器。需在 `initialize()` 前配置 |
 | `asyncQueueSize` | `8192` | 异步队列容量 |
 | `asyncThreadCount` | `1` | 异步后台线程数 |
 | `maxViewMessages` | `5000` | 每个视图保留的最大条数（`<=0` 不限） |
@@ -524,8 +622,7 @@ hub.setWindowView(id, view2);                      // 最近 2000 条（含专�
 - 回放发生在绑定视图时，内部用消息序号去重，不会和实时队列里的消息重复；
 - 缓冲按通道保存：总日志通道 + 每个窗口通道；`local()` 专属日志也会回放到本窗口视图；
 - `replayBufferSize = 0` 关闭缓冲（不占额外内存）；日志文件始终完整、不受影响；
-- `destroyWindowLogger(id)` 会销毁该窗口的通道（连同缓冲）；之后重建同 id 只能看到新日志，
-  历史仍在 `<id>_<日期>.log` 里；
+- `destroyWindowLogger(id)` / `tryDestroyWindowLogger(id)` 会销毁该窗口的通道（连同缓冲）；有子通道时拒绝并保留整棵树；之后重建同 id 只能看到新日志（历史仍在原文件里续写）；
 - 视图销毁后 `QtLogSink` 会自动停止投递（不需要手工解绑）；回放只是“尽力恢复最近 N 条”，
   不是从文件重建完整历史。
 
@@ -566,7 +663,7 @@ hub.setViewMinLevel(qtlog::LogLevel::Info);   // 仅界面显示过滤，不丢�
 | **异步写入**（高频场景） | `LogConfig::asyncLogging = true`，另有 `asyncQueueSize` / `asyncThreadCount` | 只能在 `initialize()` 之前配置；`hub.isAsyncLogging()` 查询 |
 
 - 三者可叠加：异步 + "每条 flush 请求" + 周期 flush 兜底。
-- **异步**用 spdlog 的 `async_logger` + 线程池，写盘在后台线程；此时"每条 flush"只是**请求后台尽快写**，调用方不阻塞。
+- **异步**在后台线程写盘：旧通道用 spdlog `async_logger`，稳定 ID 通道用库内队列（每条日志只入队一次，支持按通道排空）。此时"每条 flush"/`flushAll` 只是**请求后台尽快写**，调用方不阻塞；销毁通道或 `shutdown()` 才是完成屏障。
 - **周期 flush** 用 LogHub 自己的 `QTimer`（GUI 线程）+ `flushAll()`，不额外起线程，可随时启停。
 - 即使两种 flush 都关掉也不会丢日志：`hub.shutdown()`（或进程退出）时会 flush。
 
@@ -645,12 +742,11 @@ config.directory = base + "/" + QString::number(QCoreApplication::applicationPid
 2. **跨线程安全**：`WindowLogger` 的日志方法可以在任意线程调用。自定义 sink 只 `emit` 信号、
    不碰控件，Qt 队列连接把消息送到 GUI 线程后才渲染。
 3. **实时写盘**：`flush_on(trace)`，一条一 flush。这让日志即时可读，代价是高频率日志下 IO 开销明显；
-   需要吞吐量时可把 `flushEachMessage` 关掉，或改用 spdlog 的 `async_logger`（本项目未开启，避免丢日志）。
+   需要吞吐量时可把 `flushEachMessage` 关掉，或打开 `asyncLogging`（异步在进程崩溃时会丢队列中未落盘部分，详见下文）。
 4. **控制台开关的实现**：常驻一个 `ConsoleSink`，开关只改它自己的状态，**不动态增删 logger 的 sink 列表**，
    因此切换时不存在竞态。控制台文字用 `WriteConsoleW`（UTF-16）输出，中文不会乱码；
    若 stdout 被重定向到文件/管道，则直接 `WriteFile`，同样支持 `app.exe --console > out.txt`。
-5. **窗口生命周期**：`destroyWindowLogger()` 会 drop logger；已发出的 `WindowLogger` 句柄仍然可用（拷贝安全），
-   但该窗口的文件句柄会一直保留到最后一个句柄析构。窗口关闭 → 句柄释放 → 日志文件可被其他程序独占打开。
+5. **窗口生命周期**：旧式数字通道 `destroyWindowLogger()` 会 drop logger，已发出的句柄仍可写旧文件（兼容语义，文件句柄保留到最后一个句柄析构）。**新稳定 ID 通道**销毁时会等待已接收的异步消息排空并释放旧句柄持有的 logger/sink：旧副本立即失效、不再写旧文件，立即同 ID 重建只有一个写入器。有子通道时不能销毁父通道。
 6. **`LogHub` 的窗口管理接口请在 GUI 线程调用**；只有 `WindowLogger` 的日志方法可以跨线程。
 7. **文件命名与滚动**：默认 `<窗口id>_yyyy-MM-dd.log`；超过 `maxFileSize`/`maxFileLines` 时滚成
    `..._yyyy-MM-dd.1.log`（数字越小越新），只保留 `maxHistoryFiles` 个。续写模式下如果启动时

@@ -65,11 +65,15 @@ add_library(qtlog ${_qtlog_library_type}
     include/qtlog/ILogView.h
     include/qtlog/LogLevel.h
     include/qtlog/LogMessage.h
+    include/qtlog/LoggerOptions.h
     include/qtlog/SourceLocation.h
     include/qtlog/LogWindow.h
     include/qtlog/WindowLogger.h
     include/qtlog/qtlog.h
     include/qtlog/qtlog_export.h
+    src/AsyncDispatch.cpp
+    src/AsyncDispatch.h
+    src/ChannelHandle.h
     src/ConsoleSink.cpp
     src/ConsoleSink.h
     src/DisplayNameMap.h

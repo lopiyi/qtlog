@@ -44,6 +44,23 @@ message(STATUS "qtlog: 使用 Qt${QTLOG_QT_VERSION_MAJOR}")
 add_subdirectory(qtlog)
 add_subdirectory(demo)
 
+option(QTLOG_BUILD_HIERARCHY_SAMPLE "构建多级日志挂载分层示例" ON)
+if(QTLOG_BUILD_HIERARCHY_SAMPLE)
+    add_subdirectory(samples/hierarchy)
+endif()
+
+# 自动化测试（QTest）；Qt 安装里没有 Test 组件时给出警告并跳过。
+option(QTLOG_BUILD_TESTS "构建 qtlog 的 QTest 自动化测试" ON)
+if(QTLOG_BUILD_TESTS)
+    find_package(Qt${QTLOG_QT_VERSION_MAJOR} QUIET COMPONENTS Test)
+    if(TARGET Qt${QTLOG_QT_VERSION_MAJOR}::Test)
+        enable_testing()
+        add_subdirectory(tests)
+    else()
+        message(WARNING "qtlog: 未找到 Qt Test 组件，跳过 tests/ 构建")
+    endif()
+endif()
+
 # “多个 DLL 共用同一个日志库”的示例（也是验证静态/动态差异的实验台）
 option(QTLOG_BUILD_MULTIDLL_SAMPLE "构建多 DLL 示例（exe + 2 个插件 DLL）" ON)
 if(QTLOG_BUILD_MULTIDLL_SAMPLE)

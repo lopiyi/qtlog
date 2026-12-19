@@ -1,9 +1,12 @@
 #include "RollingFileSink.h"
 
+#include <exception>
 #include <string>
 
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 
 #include "PathUtil.h"
 
@@ -77,9 +80,35 @@ QString RollingFileSink::predictFilePath(const Options &options, const QDate &da
 
 QString RollingFileSink::pathForLocked(const QDate &date, int index) const
 {
+    return pathForBaseLocked(baseName_, date, index);
+}
+
+QString RollingFileSink::pathForBaseLocked(const QString &baseName,
+                                           const QDate &date,
+                                           int index) const
+{
     Options options = options_;
-    options.baseName = baseName_;
+    options.baseName = baseName;
     return predictFilePath(options, date, index);
+}
+
+bool RollingFileSink::hasConflictingLogFilesLocked(const QString &baseName) const
+{
+    // 匹配该基础名可能产生的所有文件：<base>.log、<base>_yyyy-MM-dd.log、
+    // <base>_yyyy-MM-dd.N.log（不区分大小写，移植 Windows 文件系统语义）。
+    const QString pattern = QStringLiteral("^%1(?:_[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\\.[0-9]+)?)?\\.log$")
+                                .arg(QRegularExpression::escape(baseName));
+    const QRegularExpression re(pattern, QRegularExpression::CaseInsensitiveOption);
+
+    const QDir dir(options_.directory);
+    const QStringList files =
+        dir.entryList(QStringList() << QStringLiteral("*.log"), QDir::Files | QDir::Hidden | QDir::System);
+    for (const QString &file : files) {
+        if (re.match(file).hasMatch()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 QString RollingFileSink::currentFilePath() const
@@ -149,6 +178,106 @@ void RollingFileSink::setBaseName(const QString &baseName)
         std::lock_guard<std::mutex> pathLock(pathMutex_);
         currentPath_ = newPath;
     }
+}
+
+bool RollingFileSink::trySetBaseName(const QString &baseName, QString *error)
+{
+    if (error) {
+        error->clear();
+    }
+    if (baseName.isEmpty()) {
+        if (error) {
+            *error = QStringLiteral("日志文件基础名不能为空");
+        }
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (baseName == baseName_) {
+        return true;
+    }
+
+    // 目标基础名已有任何文件（可能属于其它通道/其它进程/历史归档）：归属不明，拒绝。
+    if (hasConflictingLogFilesLocked(baseName)) {
+        if (error) {
+            *error = QStringLiteral("目标文件名已被占用或归属不明：%1").arg(baseName);
+        }
+        return false;
+    }
+
+    if (file_) {
+        file_->flush();
+        file_->close();
+    }
+
+    const QString oldBase = baseName_;
+    const QString oldPath = pathForBaseLocked(oldBase, currentDate_, 0);
+    const QString newPath = pathForBaseLocked(baseName, currentDate_, 0);
+
+    bool renamed = false;
+    if (QFile::exists(oldPath)) {
+        if (QFile::exists(newPath)) {
+            // 上面的冲突检查已覆盖；这里再兜底一次，绝不覆盖。
+            if (error) {
+                *error = QStringLiteral("目标日志文件已存在：%1").arg(newPath);
+            }
+            try {
+                file_->open(toSpdlogPath(oldPath), false);
+            } catch (...) {
+            }
+            return false;
+        }
+        if (!QFile::rename(oldPath, newPath)) {
+            if (error) {
+                *error = QStringLiteral("重命名日志文件失败（可能被占用）：%1 -> %2")
+                             .arg(oldPath, newPath);
+            }
+            // 回退：继续追加写旧文件。
+            needsReopen_ = false;
+            try {
+                file_->open(toSpdlogPath(oldPath), false);
+            } catch (...) {
+                needsReopen_ = true;
+            }
+            return false;
+        }
+        renamed = true;
+    }
+
+    try {
+        file_->open(toSpdlogPath(newPath), false);
+    } catch (const std::exception &ex) {
+        // 打开新文件失败：尽量把文件改回旧名并重新打开，保证旧路径继续可写。
+        if (renamed && !QFile::exists(oldPath) && QFile::exists(newPath)) {
+            QFile::rename(newPath, oldPath);
+        }
+        try {
+            file_->open(toSpdlogPath(oldPath), false);
+        } catch (...) {
+            needsReopen_ = true;
+        }
+        currentBytes_ = QFileInfo(oldPath).size();
+        currentLines_ = options_.maxLines > 0 ? countNewlines(oldPath) : 0;
+        {
+            std::lock_guard<std::mutex> pathLock(pathMutex_);
+            currentPath_ = oldPath;
+        }
+        if (error) {
+            *error = QStringLiteral("打开新的日志文件失败：%1").arg(QString::fromUtf8(ex.what()));
+        }
+        return false;
+    }
+
+    baseName_ = baseName;
+    needsReopen_ = false;
+    currentBytes_ = QFileInfo(newPath).size();
+    currentLines_ = options_.maxLines > 0 ? countNewlines(newPath) : 0;
+    rollBlocked_ = false;
+    {
+        std::lock_guard<std::mutex> pathLock(pathMutex_);
+        currentPath_ = newPath;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------- 打开 / 滚动
@@ -260,6 +389,23 @@ void RollingFileSink::sink_it_(const spdlog::details::log_msg &msg)
 {
     if (!file_) {
         return;
+    }
+
+    if (needsReopen_) {
+        // 上次严格改名失败后旧文件被临时占用；在真正写之前重试打开旧路径。
+        const QString path = pathForLocked(currentDate_, 0);
+        try {
+            file_->open(toSpdlogPath(path), false);
+            currentBytes_ = QFileInfo(path).size();
+            currentLines_ = options_.maxLines > 0 ? countNewlines(path) : 0;
+            needsReopen_ = false;
+            {
+                std::lock_guard<std::mutex> pathLock(pathMutex_);
+                currentPath_ = path;
+            }
+        } catch (...) {
+            return; // 仍被占用：本条写不进去，保持可重试状态
+        }
     }
 
     if (QDate::currentDate() != currentDate_) {

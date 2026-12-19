@@ -11,6 +11,7 @@
 #include "qtlog/LogHub.h"
 #include "qtlog/LogLevel.h"
 #include "qtlog/LogMessage.h"
+#include "qtlog/LoggerOptions.h"
 #include "qtlog/SourceLocation.h"
 #include "qtlog/LogWindow.h"
 #include "qtlog/WindowLogger.h"
