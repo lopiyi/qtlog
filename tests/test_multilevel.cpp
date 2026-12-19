@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QSet>
 #include <QSignalSpy>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -173,6 +174,142 @@ int consoleChildMain()
     return 0;
 }
 
+QString p0Marker(const QString &prefix, int channel, int index)
+{
+    return QStringLiteral("%1_C%2_%3_END").arg(prefix).arg(channel).arg(index);
+}
+
+int p0SaturationChildMain()
+{
+    const QString directory = qEnvironmentVariable("QTLOG_CHILD_DIR");
+    const QString prefix = qEnvironmentVariable("QTLOG_CHILD_PREFIX");
+    const int capacity = qMax(1, qEnvironmentVariableIntValue("QTLOG_CHILD_CAPACITY"));
+    const int consumers = qMax(1, qEnvironmentVariableIntValue("QTLOG_CHILD_CONSUMERS"));
+
+    LogHub &hub = LogHub::instance();
+    LogConfig config;
+    config.directory = directory;
+    config.consoleEnabled = false;
+    config.truncateOnStart = false;
+    config.asyncLogging = true;
+    config.asyncQueueSize = capacity;
+    config.asyncThreadCount = consumers;
+    config.flushEachMessage = false;
+    hub.configure(config);
+    if (!hub.initialize()) {
+        std::fprintf(stderr, "p0 child: initialize failed\n");
+        return 2;
+    }
+
+    QString error;
+    QVector<WindowLogger> channels;
+    channels.reserve(6);
+    for (int i = 0; i < 6; ++i) {
+        WindowLogger channel = makeLogger(hub, QStringLiteral("res.%1").arg(i),
+                                          QStringLiteral("ResCh%1").arg(i),
+                                          QStringLiteral("ALL"), LogLevel::Trace, nullptr,
+                                          &error);
+        if (!channel.isValid()) {
+            std::fprintf(stderr, "p0 child: create failed: %s\n", qPrintable(error));
+            return 3;
+        }
+        channels.append(channel);
+    }
+
+    std::atomic<int> ready{0};
+    std::atomic<bool> go{false};
+    std::vector<std::thread> producers;
+    for (int i = 0; i < 6; ++i) {
+        WindowLogger handle = channels.at(i);
+        producers.emplace_back([&, i, handle]() {
+            ready.fetch_add(1, std::memory_order_release);
+            while (!go.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            for (int j = 0; j < 500; ++j) {
+                handle.info(p0Marker(prefix, i, j));
+            }
+        });
+    }
+    while (ready.load(std::memory_order_acquire) < 6) {
+        std::this_thread::yield();
+    }
+    go.store(true, std::memory_order_release);
+    for (std::thread &thread : producers) {
+        thread.join();
+    }
+    hub.flushAll();
+    hub.shutdown();
+    return 0;
+}
+
+int p1ConsoleChildMain()
+{
+    const QString directory = qEnvironmentVariable("QTLOG_CHILD_DIR");
+    const QString prefix = qEnvironmentVariable("QTLOG_CHILD_PREFIX");
+    const bool asyncMode = qEnvironmentVariableIntValue("QTLOG_CHILD_ASYNC") != 0;
+
+    LogHub &hub = LogHub::instance();
+    LogConfig config;
+    config.directory = directory;
+    config.consoleEnabled = true;
+    config.consoleLevel = LogLevel::Off;
+    config.fileLevel = LogLevel::Trace;
+    config.viewLevel = LogLevel::Trace;
+    config.truncateOnStart = false;
+    config.asyncLogging = asyncMode;
+    config.asyncQueueSize = 64;
+    config.asyncThreadCount = 1;
+    config.flushEachMessage = true;
+    hub.configure(config);
+    if (!hub.initialize()) {
+        std::fprintf(stderr, "p1 console child: initialize failed\n");
+        return 2;
+    }
+
+    QString error;
+    WindowLogger flow = makeLogger(hub, QStringLiteral("flow"), QStringLiteral("流程总日志"),
+                                   QStringLiteral("ALL"), LogLevel::Trace, nullptr, &error);
+    WindowLogger a = makeLogger(hub, QStringLiteral("flow.A"), QStringLiteral("流程_A"),
+                                QStringLiteral("flow"), LogLevel::Trace, nullptr, &error);
+    if (!flow.isValid() || !a.isValid()) {
+        std::fprintf(stderr, "p1 console child: create failed: %s\n", qPrintable(error));
+        return 3;
+    }
+
+    a.info(prefix + QStringLiteral("_OFF_INFO"));
+    a.warn(prefix + QStringLiteral("_OFF_WARN"));
+    a.local().info(prefix + QStringLiteral("_OFF_LOCAL_INFO"));
+    a.local().warn(prefix + QStringLiteral("_OFF_LOCAL_WARN"));
+
+    // 异步模式下先等这 4 条已落到文件（说明已处理完），再改控制台门槛；
+    // 避免把“修改前入队、修改后才处理”的消息混进本次控制台门槛验证。
+    const QString aPath = hub.logFilePath(QStringLiteral("flow.A"));
+    if (!waitFor([&]() {
+            const QString text = readFile(aPath);
+            return text.contains(prefix + QStringLiteral("_OFF_INFO"))
+                   && text.contains(prefix + QStringLiteral("_OFF_WARN"))
+                   && text.contains(prefix + QStringLiteral("_OFF_LOCAL_INFO"))
+                   && text.contains(prefix + QStringLiteral("_OFF_LOCAL_WARN"));
+        }, 5000)) {
+        std::fprintf(stderr, "p1 console child: OFF messages were not processed in time\n");
+        return 4;
+    }
+
+    hub.setConsoleLevel(LogLevel::Warn);
+
+    a.info(prefix + QStringLiteral("_ON_INFO"));
+    a.warn(prefix + QStringLiteral("_ON_WARN"));
+    a.local().info(prefix + QStringLiteral("_ON_LOCAL_INFO"));
+    a.local().warn(prefix + QStringLiteral("_ON_LOCAL_WARN"));
+    hub.allLogger().info(prefix + QStringLiteral("_ALL_INFO"));
+    hub.allLogger().warn(prefix + QStringLiteral("_ALL_WARN"));
+
+    hub.flushAll();
+    hub.shutdown();
+    return 0;
+}
+
 } // namespace
 
 class RecordingView : public QObject, public ILogView {
@@ -228,6 +365,10 @@ private slots:
     void t10_lifecycleConcurrency();
     void t11_rotationAndDateSwitch();
     void t12_concurrentSyncAsync();
+    void t13_asyncQueueSaturation();
+    void t14_filterForwarding();
+    void t15_runtimeFilterChanges();
+    void t16_consoleFiltering();
 
 private:
     bool reinitHub(const LogConfig &config);
@@ -1380,6 +1521,371 @@ void MultiLevelTests::t12_concurrentSyncAsync()
     }
 }
 
+void MultiLevelTests::t13_asyncQueueSaturation()
+{
+    // 公开 API 端到端：容量 1 / 2 / 常规容量，单/多消费者，6 通道 × 500 条。
+    // 每个组合用独立子进程 + 有界等待看门狗；死锁时杀掉子进程并失败，不卡住整个回归。
+    for (int capacity : {1, 2, 8192}) {
+        for (int consumers : {1, 2}) {
+            const QString subdir = QDir(directory()).filePath(
+                QStringLiteral("p0-cap%1-t%2").arg(capacity).arg(consumers));
+            QVERIFY(QDir().mkpath(subdir));
+            const QString prefix = QStringLiteral("P0_CAP%1_T%2").arg(capacity).arg(consumers);
+            const QString stdoutPath = QDir(subdir).filePath(QStringLiteral("child-out.txt"));
+            const QString stderrPath = QDir(subdir).filePath(QStringLiteral("child-err.txt"));
+
+            QProcess process;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+            env.insert(QStringLiteral("QTLOG_TEST_CHILD_MODE"), QStringLiteral("p0-saturation"));
+            env.insert(QStringLiteral("QTLOG_CHILD_DIR"), subdir);
+            env.insert(QStringLiteral("QTLOG_CHILD_PREFIX"), prefix);
+            env.insert(QStringLiteral("QTLOG_CHILD_CAPACITY"), QString::number(capacity));
+            env.insert(QStringLiteral("QTLOG_CHILD_CONSUMERS"), QString::number(consumers));
+            process.setProcessEnvironment(env);
+            process.setProgram(QCoreApplication::applicationFilePath());
+            process.setStandardOutputFile(stdoutPath, QIODevice::Truncate);
+            process.setStandardErrorFile(stderrPath, QIODevice::Truncate);
+            process.start();
+            QVERIFY(process.waitForStarted(5000));
+            if (!process.waitForFinished(20000)) {
+                process.kill();
+                process.waitForFinished(5000);
+                QFAIL(qPrintable(QStringLiteral("P0 child timeout: capacity=%1 consumers=%2")
+                                     .arg(capacity).arg(consumers)));
+            }
+            QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+                     qPrintable(QStringLiteral("capacity=%1 consumers=%2 exit=%3 stderr=%4")
+                                    .arg(capacity).arg(consumers)
+                                    .arg(process.exitCode()).arg(readFile(stderrPath))));
+
+            const QString date = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+            auto parseMarkers = [&](const QString &path) {
+                QSet<QString> markers;
+                for (const QString &rawLine : readFile(path).split(QLatin1Char('\n'))) {
+                    const QString line = rawLine.trimmed();
+                    if (line.isEmpty()) {
+                        continue;
+                    }
+                    const int at = line.indexOf(prefix);
+                    if (at >= 0) {
+                        markers.insert(line.mid(at));
+                    }
+                }
+                return markers;
+            };
+
+            QSet<QString> expectedAll;
+            QVector<QSet<QString>> expectedChannels(6);
+            for (int channel = 0; channel < 6; ++channel) {
+                for (int i = 0; i < 500; ++i) {
+                    const QString marker = p0Marker(prefix, channel, i);
+                    expectedAll.insert(marker);
+                    expectedChannels[channel].insert(marker);
+                }
+            }
+
+            const QString allPath = QDir(subdir).filePath(
+                QStringLiteral("ALL_%1.log").arg(date));
+            const QString allText = readFile(allPath);
+            QCOMPARE(allText.count(prefix), 3000); // 无重复、无遗漏
+            QCOMPARE(parseMarkers(allPath), expectedAll);
+
+            for (int channel = 0; channel < 6; ++channel) {
+                const QString path = QDir(subdir).filePath(
+                    QStringLiteral("ResCh%1_%2.log").arg(channel).arg(date));
+                const QString text = readFile(path);
+                QCOMPARE(text.count(prefix), 500);
+                QCOMPARE(parseMarkers(path), expectedChannels.at(channel));
+            }
+            QCOMPARE(logFiles(subdir).size(), 7);
+        }
+    }
+}
+
+void MultiLevelTests::t14_filterForwarding()
+{
+    // P1：文件/视图各自过滤；父级门槛通过后仍不得绕过目标 sink 的级别。
+    for (bool asyncMode : {false, true}) {
+        for (bool gateInfo : {false, true}) {
+            for (int pair = 0; pair < 3; ++pair) {
+                const LogLevel fileLevel = (pair == 2) ? LogLevel::Trace : LogLevel::Warn;
+                const LogLevel viewLevel = (pair == 1) ? LogLevel::Trace : LogLevel::Warn;
+                LogConfig config = defaultConfig();
+                config.asyncLogging = asyncMode;
+                config.asyncQueueSize = 100000;
+                config.asyncThreadCount = 2;
+                config.fileLevel = fileLevel;
+                config.viewLevel = viewLevel;
+                config.consoleEnabled = false;
+                config.flushEachMessage = true;
+                QVERIFY(reinitHub(config));
+                LogHub &hub = LogHub::instance();
+
+                QString error;
+                WindowLogger flow = makeLogger(hub, QStringLiteral("flow"),
+                                               QStringLiteral("流程总日志"),
+                                               QStringLiteral("ALL"), LogLevel::Trace,
+                                               nullptr, &error);
+                WindowLogger a = makeLogger(hub, QStringLiteral("flow.A"),
+                                            QStringLiteral("流程_A"),
+                                            QStringLiteral("flow"),
+                                            gateInfo ? LogLevel::Info : LogLevel::Trace,
+                                            nullptr, &error);
+                QVERIFY2(flow.isValid() && a.isValid(), qPrintable(error));
+
+                const bool fileInfo = static_cast<int>(fileLevel)
+                                      <= static_cast<int>(LogLevel::Info);
+                const bool viewInfo = static_cast<int>(viewLevel)
+                                      <= static_cast<int>(LogLevel::Info);
+                const QString tag = QStringLiteral("P1_%1_%2_%3")
+                                        .arg(asyncMode ? QStringLiteral("ASYNC")
+                                                       : QStringLiteral("SYNC"))
+                                        .arg(gateInfo ? QStringLiteral("GATEINFO")
+                                                      : QStringLiteral("GATETRACE"))
+                                        .arg(pair);
+                const QString mInfo = tag + QStringLiteral("_INFO_END");
+                const QString mWarn = tag + QStringLiteral("_WARN_END");
+                const QString mLocalInfo = tag + QStringLiteral("_LOCAL_INFO_END");
+                const QString mLocalWarn = tag + QStringLiteral("_LOCAL_WARN_END");
+
+                auto *av = new RecordingView;
+                auto *fv = new RecordingView;
+                auto *tv = new RecordingView;
+                hub.addWindowView(QStringLiteral("flow.A"), av);
+                hub.addWindowView(QStringLiteral("flow"), fv);
+                hub.setAllLogView(tv);
+
+                const QString aPath = hub.logFilePath(QStringLiteral("flow.A"));
+                const QString flowPath = hub.logFilePath(QStringLiteral("flow"));
+                const QString allPath = hub.logFilePath(QStringLiteral("ALL"));
+
+                a.info(mInfo);
+                a.warn(mWarn);
+                a.local().info(mLocalInfo);
+                a.local().warn(mLocalWarn);
+                hub.flushAll();
+
+                const int expectedAViewSize = (viewInfo ? 2 : 0) + 2;
+                const int expectedParentViewSize = viewInfo ? 2 : 1;
+                QVERIFY2(waitFor([&]() {
+                    return av->messages.size() == expectedAViewSize
+                           && fv->messages.size() == expectedParentViewSize
+                           && tv->messages.size() == expectedParentViewSize;
+                }, 5000), qPrintable(tag));
+
+                hub.shutdown(); // 异步完成屏障
+                QCoreApplication::processEvents();
+
+                const QString aText = readFile(aPath);
+                const QString flowText = readFile(flowPath);
+                const QString allText = readFile(allPath);
+                const int fileInfoCount = fileInfo ? 1 : 0;
+                QCOMPARE(aText.count(mInfo), fileInfoCount);
+                QCOMPARE(flowText.count(mInfo), fileInfoCount);
+                QCOMPARE(allText.count(mInfo), fileInfoCount);
+                QCOMPARE(aText.count(mWarn), 1);
+                QCOMPARE(flowText.count(mWarn), 1);
+                QCOMPARE(allText.count(mWarn), 1);
+                QCOMPARE(aText.count(mLocalInfo), fileInfoCount);
+                QCOMPARE(flowText.count(mLocalInfo), 0);
+                QCOMPARE(allText.count(mLocalInfo), 0);
+                QCOMPARE(aText.count(mLocalWarn), 1);
+                QCOMPARE(flowText.count(mLocalWarn), 0);
+                QCOMPARE(allText.count(mLocalWarn), 0);
+
+                const int viewInfoCount = viewInfo ? 1 : 0;
+                QCOMPARE(av->countText(mInfo), viewInfoCount);
+                QCOMPARE(av->countText(mWarn), 1);
+                QCOMPARE(av->countText(mLocalInfo), viewInfoCount);
+                QCOMPARE(av->countText(mLocalWarn), 1);
+                QCOMPARE(fv->countText(mInfo), viewInfoCount);
+                QCOMPARE(fv->countText(mWarn), 1);
+                QCOMPARE(fv->countText(mLocalInfo), 0);
+                QCOMPARE(fv->countText(mLocalWarn), 0);
+                QCOMPARE(tv->countText(mInfo), viewInfoCount);
+                QCOMPARE(tv->countText(mWarn), 1);
+                QCOMPARE(tv->countText(mLocalInfo), 0);
+                QCOMPARE(tv->countText(mLocalWarn), 0);
+
+                delete av;
+                delete fv;
+                delete tv;
+            }
+        }
+    }
+}
+
+void MultiLevelTests::t15_runtimeFilterChanges()
+{
+    for (bool asyncMode : {false, true}) {
+        LogConfig config = defaultConfig();
+        config.asyncLogging = asyncMode;
+        config.asyncQueueSize = 100000;
+        config.asyncThreadCount = 1; // 单消费者保证运行中步骤严格有序
+        config.fileLevel = LogLevel::Trace;
+        config.viewLevel = LogLevel::Trace;
+        config.consoleEnabled = false;
+        config.flushEachMessage = true;
+        QVERIFY(reinitHub(config));
+        LogHub &hub = LogHub::instance();
+
+        QString error;
+        WindowLogger flow = makeLogger(hub, QStringLiteral("flow"),
+                                       QStringLiteral("流程总日志"),
+                                       QStringLiteral("ALL"), LogLevel::Trace, nullptr, &error);
+        WindowLogger a = makeLogger(hub, QStringLiteral("flow.A"), QStringLiteral("流程_A"),
+                                    QStringLiteral("flow"), LogLevel::Trace, nullptr, &error);
+        QVERIFY2(flow.isValid() && a.isValid(), qPrintable(error));
+        auto *av = new RecordingView;
+        auto *fv = new RecordingView;
+        auto *tv = new RecordingView;
+        hub.addWindowView(QStringLiteral("flow.A"), av);
+        hub.addWindowView(QStringLiteral("flow"), fv);
+        hub.setAllLogView(tv);
+        const QString aPath = hub.logFilePath(QStringLiteral("flow.A"));
+        const QString flowPath = hub.logFilePath(QStringLiteral("flow"));
+        const QString allPath = hub.logFilePath(QStringLiteral("ALL"));
+
+        const QString tag = asyncMode ? QStringLiteral("P1RT_ASYNC") : QStringLiteral("P1RT_SYNC");
+        const QString m1 = tag + QStringLiteral("_M1_END");
+        const QString m2 = tag + QStringLiteral("_M2_END");
+        const QString m3 = tag + QStringLiteral("_M3_END");
+        const QString m3w = tag + QStringLiteral("_M3W_END");
+        const QString m4 = tag + QStringLiteral("_M4_END");
+        const QString m4w = tag + QStringLiteral("_M4W_END");
+        const QString m5 = tag + QStringLiteral("_M5_END");
+
+        auto waitEverywhere = [&](const QString &marker) {
+            return waitFor([&]() {
+                return readFile(aPath).contains(marker)
+                       && readFile(flowPath).contains(marker)
+                       && readFile(allPath).contains(marker)
+                       && av->countText(marker) == 1
+                       && fv->countText(marker) == 1
+                       && tv->countText(marker) == 1;
+            }, 5000);
+        };
+        auto waitViews = [&](const QString &marker) {
+            return waitFor([&]() {
+                return av->countText(marker) == 1
+                       && fv->countText(marker) == 1
+                       && tv->countText(marker) == 1;
+            }, 5000);
+        };
+        auto waitFiles = [&](const QString &marker) {
+            return waitFor([&]() {
+                return readFile(aPath).contains(marker)
+                       && readFile(flowPath).contains(marker)
+                       && readFile(allPath).contains(marker);
+            }, 5000);
+        };
+
+        // 初始 Trace/Trace：Info 同时进入文件和视图。
+        a.info(m1);
+        hub.flushAll();
+        QVERIFY2(waitEverywhere(m1), qPrintable(tag + QStringLiteral(" step1")));
+
+        // 运行时只提高文件门槛：文件过滤 Info，视图仍收到（沿允许的父级路径继续传播）。
+        hub.setFileLevel(LogLevel::Warn);
+        a.info(m2);
+        hub.flushAll();
+        QVERIFY2(waitViews(m2), qPrintable(tag + QStringLiteral(" step2")));
+        QCOMPARE(readFile(aPath).count(m2), 0);
+        QCOMPARE(readFile(flowPath).count(m2), 0);
+        QCOMPARE(readFile(allPath).count(m2), 0);
+
+        // 再提高视图门槛：Info 两边都不输出；Warn 仍正常上行。
+        hub.setViewLevel(LogLevel::Warn);
+        a.info(m3);
+        a.warn(m3w);
+        hub.flushAll();
+        QVERIFY2(waitEverywhere(m3w), qPrintable(tag + QStringLiteral(" step3")));
+        QCOMPARE(av->countText(m3), 0);
+        QCOMPARE(fv->countText(m3), 0);
+        QCOMPARE(tv->countText(m3), 0);
+        QCOMPARE(readFile(aPath).count(m3), 0);
+        QCOMPARE(readFile(flowPath).count(m3), 0);
+        QCOMPARE(readFile(allPath).count(m3), 0);
+
+        // 运行时恢复文件门槛：文件重新写入 Info，视图仍按 Warn 过滤。
+        hub.setFileLevel(LogLevel::Trace);
+        a.info(m4);
+        a.warn(m4w);
+        hub.flushAll();
+        QVERIFY2(waitFiles(m4) && waitEverywhere(m4w),
+                 qPrintable(tag + QStringLiteral(" step4")));
+        QCOMPARE(av->countText(m4), 0);
+        QCOMPARE(fv->countText(m4), 0);
+        QCOMPARE(tv->countText(m4), 0);
+        QCOMPARE(readFile(aPath).count(m4), 1);
+        QCOMPARE(readFile(flowPath).count(m4), 1);
+        QCOMPARE(readFile(allPath).count(m4), 1);
+
+        // 运行时恢复视图门槛：Info 文件和视图都恢复。
+        hub.setViewLevel(LogLevel::Trace);
+        a.info(m5);
+        hub.flushAll();
+        QVERIFY2(waitEverywhere(m5), qPrintable(tag + QStringLiteral(" step5")));
+
+        hub.shutdown();
+        delete av;
+        delete fv;
+        delete tv;
+    }
+}
+
+void MultiLevelTests::t16_consoleFiltering()
+{
+    // P1：控制台门槛为 Off 时完全静默；运行时改 Warn 后仅 Warn 输出；local 永不进控制台。
+    for (int asyncMode = 0; asyncMode < 2; ++asyncMode) {
+        const QString childDir = QDir(directory()).filePath(
+            QStringLiteral("p1-console-%1").arg(asyncMode));
+        QVERIFY(QDir().mkpath(childDir));
+        const QString prefix = asyncMode ? QStringLiteral("P1CON_ASYNC")
+                                         : QStringLiteral("P1CON_SYNC");
+        const QString stdoutPath = QDir(directory()).filePath(
+            QStringLiteral("p1-console-%1-out.txt").arg(asyncMode));
+        const QString stderrPath = QDir(directory()).filePath(
+            QStringLiteral("p1-console-%1-err.txt").arg(asyncMode));
+
+        QProcess process;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        env.insert(QStringLiteral("QTLOG_TEST_CHILD_MODE"), QStringLiteral("p1-console"));
+        env.insert(QStringLiteral("QTLOG_CHILD_DIR"), childDir);
+        env.insert(QStringLiteral("QTLOG_CHILD_PREFIX"), prefix);
+        env.insert(QStringLiteral("QTLOG_CHILD_ASYNC"), QString::number(asyncMode));
+        process.setProcessEnvironment(env);
+        process.setProgram(QCoreApplication::applicationFilePath());
+        process.setStandardOutputFile(stdoutPath, QIODevice::Truncate);
+        process.setStandardErrorFile(stderrPath, QIODevice::Truncate);
+        process.start();
+        QVERIFY(process.waitForStarted(5000));
+        if (!process.waitForFinished(20000)) {
+            process.kill();
+            process.waitForFinished(5000);
+            QFAIL(qPrintable(QStringLiteral("P1 console child timeout: async=%1").arg(asyncMode)));
+        }
+        QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+                 qPrintable(QStringLiteral("async=%1 exit=%2 stderr=%3")
+                                .arg(asyncMode).arg(process.exitCode())
+                                .arg(readFile(stderrPath))));
+
+        const QString consoleText = readFile(stdoutPath);
+        QCOMPARE(consoleText.count(prefix + QStringLiteral("_OFF_INFO")), 0);
+        QCOMPARE(consoleText.count(prefix + QStringLiteral("_OFF_WARN")), 0);
+        QCOMPARE(consoleText.count(prefix + QStringLiteral("_OFF_LOCAL_INFO")), 0);
+        QCOMPARE(consoleText.count(prefix + QStringLiteral("_OFF_LOCAL_WARN")), 0);
+        QCOMPARE(consoleText.count(prefix + QStringLiteral("_ON_INFO")), 0);
+        QCOMPARE(consoleText.count(prefix + QStringLiteral("_ON_WARN")), 1);
+        QCOMPARE(consoleText.count(prefix + QStringLiteral("_ON_LOCAL_INFO")), 0);
+        QCOMPARE(consoleText.count(prefix + QStringLiteral("_ON_LOCAL_WARN")), 0);
+        QCOMPARE(consoleText.count(prefix + QStringLiteral("_ALL_INFO")), 0);
+        QCOMPARE(consoleText.count(prefix + QStringLiteral("_ALL_WARN")), 1);
+    }
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -1389,6 +1895,12 @@ int main(int argc, char **argv)
     }
     if (mode == QLatin1String("console")) {
         return consoleChildMain();
+    }
+    if (mode == QLatin1String("p0-saturation")) {
+        return p0SaturationChildMain();
+    }
+    if (mode == QLatin1String("p1-console")) {
+        return p1ConsoleChildMain();
     }
     MultiLevelTests tests;
     return QTest::qExec(&tests, argc, argv);

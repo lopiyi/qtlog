@@ -29,7 +29,7 @@ void AsyncDispatchService::post(std::function<void()> task)
 
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        cv_.wait(lock, [this]() { return stopping_ || queue_.size() < capacity_; });
+        notFull_.wait(lock, [this]() { return stopping_ || queue_.size() < capacity_; });
         if (stopping_) {
             lock.unlock();
             // 停止后不再有新的稳定通道日志；万一来不及失效，就在当前线程完成，不能丢。
@@ -37,8 +37,8 @@ void AsyncDispatchService::post(std::function<void()> task)
             return;
         }
         queue_.push_back(std::move(task));
+        notEmpty_.notify_one(); // 只负责唤醒消费者
     }
-    cv_.notify_one();
 }
 
 void AsyncDispatchService::stop()
@@ -50,7 +50,9 @@ void AsyncDispatchService::stop()
         }
         stopping_ = true;
     }
-    cv_.notify_all();
+    // 停止时同时唤醒等待空位的生产者和等待任务的消费者；消费者会把队列排空。
+    notEmpty_.notify_all();
+    notFull_.notify_all();
 
     for (std::thread &worker : workers_) {
         if (worker.joinable()) {
@@ -66,7 +68,7 @@ void AsyncDispatchService::workerLoop()
         std::function<void()> task;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            cv_.wait(lock, [this]() { return stopping_ || !queue_.empty(); });
+            notEmpty_.wait(lock, [this]() { return stopping_ || !queue_.empty(); });
             if (queue_.empty()) {
                 if (stopping_) {
                     return;
@@ -75,8 +77,8 @@ void AsyncDispatchService::workerLoop()
             }
             task = std::move(queue_.front());
             queue_.pop_front();
+            notFull_.notify_one(); // 出队腾出空位，只唤醒生产者
         }
-        cv_.notify_one(); // 队列空出位置，唤醒可能阻塞的 post()
         try {
             task();
         } catch (...) {

@@ -25,6 +25,7 @@
 #include <atomic>
 
 #include <spdlog/async.h>
+#include <spdlog/details/thread_pool.h>
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 
@@ -134,7 +135,9 @@ protected:
             return;
         }
         for (const auto &target : targets_) {
-            if (target) {
+            // 父级门槛通过后，目标输出 sink 自己的 fileLevel/viewLevel/consoleLevel
+            // 仍然必须生效；logger::sink_it_ 本来会做这一步，但这里直接转发绕过了它。
+            if (target && target->should_log(msg.level)) {
                 target->log(msg);
             }
         }
@@ -399,6 +402,9 @@ struct LogHub::Impl {
     std::shared_ptr<QtLogSink> allViewSink;
     std::shared_ptr<detail::ConsoleSink> consoleSink;
     std::shared_ptr<detail::AsyncDispatchService> asyncService;
+    /// 供旧通道/ALL 使用的 spdlog 全局线程池。由永不析构的 LogHub 单例额外持有，
+    /// 避免 DLL 卸载时在 loader lock 下 join 工作线程导致进程退出卡住。
+    std::shared_ptr<spdlog::details::thread_pool> spdlogPool;
     std::shared_ptr<ViewSlot> allView = std::make_shared<ViewSlot>();
     QTimer *flushTimer = nullptr;
     bool crashHandlerInstalled = false;
@@ -520,6 +526,7 @@ bool LogHub::initializeLocked()
     if (impl_->config.asyncLogging) {
         spdlog::init_thread_pool(static_cast<size_t>(qMax(1, impl_->config.asyncQueueSize)),
                                  static_cast<size_t>(qMax(1, impl_->config.asyncThreadCount)));
+        impl_->spdlogPool = spdlog::thread_pool();
         // 稳定 ID 通道自己的分发器：按源消息一次性投递给全部目标 sink，
         // 并支持“按通道等待已接收的异步消息排空”。
         impl_->asyncService = std::make_shared<detail::AsyncDispatchService>(

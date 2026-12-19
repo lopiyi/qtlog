@@ -48,7 +48,9 @@ void deliverAsyncTask(const std::shared_ptr<AsyncLogTask> &task)
         // 父级 logger 不会被再次调用，因此不会重复入队或重复格式化。
         const auto &sinks = task->logger->sinks();
         for (const auto &sink : sinks) {
-            if (sink) {
+            // 异步转发绕过 logger::sink_it_，必须在这里等价执行 sink 级过滤：
+            // 文件/视图/控制台各自的级别（fileLevel/viewLevel/consoleLevel）不能被绕过。
+            if (sink && sink->should_log(msg.level)) {
                 sink->log(msg);
             }
         }

@@ -171,14 +171,16 @@ $cmake = 'E:\Software\cmake-4.2.1-windows-x86_64\bin\cmake.exe'  # 换成你的 
     -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
     -DQTLOG_BUILD_TESTS=ON
 & $cmake --build out/build/ml2-debug --config Debug `
-    --target qtlog qtlog_demo qtlog_hierarchy_sample qtlog_multilevel_tests --parallel 8
+    --target qtlog qtlog_demo qtlog_hierarchy_sample `
+             qtlog_multilevel_tests qtlog_async_dispatch_tests --parallel 8
 
 $env:PATH = 'D:\SoftWares\Qt\6.8.3\msvc2022_64\bin;' + $env:PATH
 $env:QT_QPA_PLATFORM = 'offscreen'
 .\out\build\ml2-debug\tests\Debug\qtlog_multilevel_tests.exe -platform offscreen
+.\out\build\ml2-debug\tests\Debug\qtlog_async_dispatch_tests.exe
 ```
 
-最终测试输出（`out/test-run-final.txt`）：
+最终测试输出（`out/test-run-p0p1-qt6-static.txt`）：
 
 ```text
 PASS   : MultiLevelTests::t01_legacyApi()
@@ -193,13 +195,19 @@ PASS   : MultiLevelTests::t09_invalidOperations()
 PASS   : MultiLevelTests::t10_lifecycleConcurrency()
 PASS   : MultiLevelTests::t11_rotationAndDateSwitch()
 PASS   : MultiLevelTests::t12_concurrentSyncAsync()
-Totals: 14 passed, 0 failed, 0 skipped, 0 blacklisted, 1535ms
+PASS   : MultiLevelTests::t13_asyncQueueSaturation()
+PASS   : MultiLevelTests::t14_filterForwarding()
+PASS   : MultiLevelTests::t15_runtimeFilterChanges()
+PASS   : MultiLevelTests::t16_consoleFiltering()
+Totals: 18 passed, 0 failed, 0 skipped, 0 blacklisted, 2719ms
 ```
+
+队列专项 QTest（`out/test-run-async-dispatch-qt6-static.txt`）：`4 passed, 0 failed, 407ms`。
 
 同一套测试的其他实测结果：
 
-- Qt 6.8.3 Debug 共享库（`-DQTLOG_BUILD_SHARED=ON`，运行前把 `qtlogd.dll` 所在目录加入 PATH）：`14 passed, 0 failed, 1550ms`（`out/test-run-shared.txt`）。
-- Qt 5.15.2 + MSVC v143 + Debug 静态库：`14 passed, 0 failed, 1517ms`（`out/test-run-qt5.txt`）；Qt5 分层示例也编译并 `--selftest` 通过。
+- Qt 6.8.3 Debug 共享库（`-DQTLOG_BUILD_SHARED=ON`，运行前把 `qtlogd.dll` 所在目录加入 PATH）：多级回归 `18 passed, 0 failed, 3320ms` + 队列专项 `4 passed, 0 failed, 407ms`（`out/test-run-p0p1-qt6-shared.txt`、`out/test-run-async-dispatch-qt6-shared.txt`）。
+- Qt 5.15.2 + MSVC v143 + Debug 静态库：多级回归 `18 passed, 0 failed, 2695ms` + 队列专项 `4 passed, 0 failed, 405ms`（`out/test-run-p0p1-qt5.txt`、`out/test-run-async-dispatch-qt5.txt`）；Qt5 分层示例也编译并 `--selftest` 通过。
 
 | 需求编号 | 自动化用例 | 结果 / 说明 |
 |---|---|---|
@@ -215,6 +223,17 @@ Totals: 14 passed, 0 failed, 0 skipped, 0 blacklisted, 1535ms
 | T10 | `t10_lifecycleConcurrency` | 通过；同步和异步各一轮，多线程旧副本、销毁后同 ID 重建、旧副本失效、B/flow 继续使用 |
 | T11 | `t11_rotationAndDateSwitch` | 通过；行数滚动、历史淘汰、日期开关、重载不额外归档；**真实跨日未执行**（需要改系统日期/注入时钟） |
 | T12 | `t12_concurrentSyncAsync` | 通过；同步和异步各一轮，4 生产者/两个流程/400 条唯一标记无漏无重，视图切换期间所有追加都在 GUI 线程 |
+| T13（验收反馈 P0） | `t13_asyncQueueSaturation` + `qtlog_async_dispatch_tests` | 通过；公开 API 独立子进程 + 20 秒看门狗，容量 1/2/8192 × 消费者 1/2，6 通道 × 500 条，ALL 3000 条无漏无重；直接队列 QTest 覆盖容量 1/2/64、单/多消费者、停止时排空和满队列时 `stop()` 收尾 |
+| T14（验收反馈 P1） | `t14_filterForwarding` | 通过；同步/异步 × A→flow 门槛 Trace/Info × 文件/视图级别组合（Warn/Warn、Warn/Trace、Trace/Warn），A/flow/ALL 文件与视图逐标记核对，另含 local 隔离 |
+| T15（验收反馈 P1） | `t15_runtimeFilterChanges` | 通过；同步/异步运行中 `setFileLevel` / `setViewLevel` 反复切换，文件与视图独立过滤，不影响允许路径上的传播 |
+| T16（验收反馈 P1） | `t16_consoleFiltering` | 通过；同步/异步控制台门槛 Off 静默、运行时改 Warn 后仅 Warn 输出一次、local 不进控制台；异步用文件落盘作为修改门槛前的完成同步 |
+
+### 验收反馈修复点（2026-12-19）
+
+- **P0 队列死锁风险**：`AsyncDispatchService` 的生产者等待 `notFull_`、消费者等待 `notEmpty_`，入队只通知消费者、出队只通知生产者，停止时同时 `notify_all` 唤醒两组；不再出现 `notify_one` 唤醒到条件不满足的一方而丢失唤醒。满队列仍阻塞等待，不采用丢消息策略。
+- **P0 满队列安全收尾**：`stop()` 后等待中的 `post()` 被唤醒并在当前线程执行任务；已入队任务由消费者排空；`qtlog_async_dispatch_tests` 专门覆盖生产仍在进行时停止和重复 `stop()`。
+- **P0 共享库退出卡住**：库内 spdlog 全局线程池由永不析构的 `LogHub` 单例额外持有，避免 DLL loader lock 下销毁线程池/join 工作线程造成进程退出卡住。
+- **P1 广播转发绕过级别**：`ThresholdSink::sink_it_` 转发父级目标前检查 `target->should_log(msg.level)`；`WindowLogger.cpp` 异步分发遍历 sink 时同样检查 `sink->should_log(msg.level)`。边门槛和源 logger 检查保留，文件/视图/控制台各自过滤不互相代替。
 
 其它实测：
 
@@ -245,6 +264,7 @@ ALL_2026-12-19.log                                       604 bytes / 6 lines
 - 构建：`qtlog/CMakeLists.txt`、根 `CMakeLists.txt`
 - 示例：新增 `samples/hierarchy/CMakeLists.txt`、`samples/hierarchy/main.cpp`（未改 demo 业务代码）
 - 测试：新增 `tests/CMakeLists.txt`、`tests/test_multilevel.cpp`
+- 测试（验收反馈轮追加）：新增 `tests/async_dispatch_tests.cpp`，在 `tests/test_multilevel.cpp` 中加入的子进程模式和 `t13`–`t16`
 - 文档：新增本文件；更新 `README.md`
 
 ## 8. 已知限制与未执行项
@@ -256,3 +276,4 @@ ALL_2026-12-19.log                                       604 bytes / 6 lines
 - T08 的“无权限”用外部独占读锁让改名失败来模拟，未修改 ACL 做真实权限拒绝测试。
 - 日志文件续写不等于恢复上次进程的内存回放缓冲；重启后的视图历史只包含本次进程内已接收的消息。
 - 多进程同名区分由调用方提供稳定后缀；qtlog 不根据加载顺序自动生成短 ID 后缀。
+- 异步模式下输出级过滤（`fileLevel` / `viewLevel` / `consoleLevel`）在后台处理消息时应用，与 spdlog 异步 sink 的既有语义一致；运行中修改这些级别后，队列中尚未处理的消息可能按新级别过滤。需要严格区分批次时，先确认此前消息已处理完（如 `T15`/`T16` 用文件落盘/界面回放作同步），或使用同步模式。

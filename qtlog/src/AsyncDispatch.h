@@ -35,7 +35,10 @@ private:
     void workerLoop();
 
     std::mutex mutex_;
-    std::condition_variable cv_;
+    // 生产者等待 notFull_（队列有空位），消费者等待 notEmpty_（有任务）。
+    // 分开两个条件变量，避免 notify_one 唤醒到另一个条件不满足的等待者而丢失唤醒。
+    std::condition_variable notEmpty_;
+    std::condition_variable notFull_;
     std::deque<std::function<void()>> queue_;
     std::size_t capacity_;
     bool stopping_ = false;
