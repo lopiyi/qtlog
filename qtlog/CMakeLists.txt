@@ -67,6 +67,7 @@ add_library(qtlog ${_qtlog_library_type}
     include/qtlog/LogMessage.h
     include/qtlog/LoggerOptions.h
     include/qtlog/SourceLocation.h
+    include/qtlog/Testing.h
     include/qtlog/LogWindow.h
     include/qtlog/WindowLogger.h
     include/qtlog/qtlog.h
@@ -79,6 +80,8 @@ add_library(qtlog ${_qtlog_library_type}
     src/DisplayNameMap.h
     src/ILogView.cpp
     src/LogHub.cpp
+    src/LogClock.cpp
+    src/LogClock.h
     src/LogLevelMap.h
     src/LogWindow.cpp
     src/PathUtil.h

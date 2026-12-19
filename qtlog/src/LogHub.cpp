@@ -38,6 +38,7 @@
 #include "ChannelHandle.h"
 #include "ConsoleSink.h"
 #include "LogLevelMap.h"
+#include "LogClock.h"
 #include "PathUtil.h"
 #include "QtLogSink.h"
 #include "RollingFileSink.h"
@@ -1817,7 +1818,7 @@ QString LogHub::filePathForLocked(const QString &windowId) const
     return detail::RollingFileSink::predictFilePath(
         fileOptionsFor(impl_->config, dir,
                        sanitizeForFileName(impl_->displayNames->nameFor(windowId), windowId)),
-        QDate::currentDate());
+        detail::currentDate());
 }
 
 qint64 LogHub::logFileBytes() const

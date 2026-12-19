@@ -114,7 +114,7 @@ qtlog-demo/
 ├── demo/                 ← MDI 示例程序（主窗口 + 多个子窗口 + 总日志窗口 + 后台线程）
 ├── samples/multidll/     ← 多 DLL 示例：exe + 2 个插件 DLL 共用同一套日志
 ├── samples/hierarchy/    ← 多级日志挂载示例：flow + 两个流程子通道 + 相机 + 可切换视图
-├── tests/                ← QTest 自动化测试（T01–T16 + 异步队列饱和专项）
+├── tests/                ← QTest 自动化测试（T01–T18 + 异步队列饱和专项）
 └── docs/                 ← 新人教程 PPT（qtlog-新人教程.pptx / .pdf）与生成脚本 make_ppt.py
 ```
 
@@ -170,9 +170,11 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 .\out\build\ml2-debug\tests\Debug\qtlog_async_dispatch_tests.exe
 ```
 
-分层示例 `samples/hierarchy` 提供 flow、两个流程子通道、相机（无关通道）以及一个可在 ALL / flow / A / B / camera 间切换的日志视图。测试覆盖 T01–T16（见 `docs/qtlog-多级日志接入说明.md` 第 6 节）；`run-multilevel-tests.cmd` 支持用环境变量 `QTLOG_QT_BIN`、`QTLOG_TEST_EXE`、`QTLOG_ASYNC_TEST_EXE` 覆盖默认路径（便于 Qt 5.14.2/Release 宿主验证）。Unity/CTest 下也可用 `ctest --test-dir out/build/ml2-debug -C Debug --output-on-failure`（需先设置 Qt bin 到 PATH）。
+分层示例 `samples/hierarchy` 提供 flow、两个流程子通道、相机（无关通道）以及一个可在 ALL / flow / A / B / camera 间切换的日志视图。测试覆盖 T01–T18（见 `docs/qtlog-多级日志接入说明.md` 第 6 节）；`run-multilevel-tests.cmd` 支持用环境变量 `QTLOG_QT_BIN`、`QTLOG_TEST_EXE`、`QTLOG_ASYNC_TEST_EXE` 覆盖默认路径（便于 Qt 5.14.2/Release 宿主验证）。Unity/CTest 下也可用 `ctest --test-dir out/build/ml2-debug -C Debug --output-on-failure`（需先设置 Qt bin 到 PATH）。
 
 2026-12-19 验收反馈修复：小容量异步队列改用独立 `notEmpty`/`notFull` 条件变量，容量 1/2/常规容量、单/多消费者、满队列停止收尾均已纳入回归；广播闸门和异步 sink 转发均补上 `should_log` 级别检查，文件/视图/控制台过滤不再被转发绕过。共享库下 spdlog 全局线程池由单例持有，避免 DLL 卸载阶段退出卡住。
+
+T17/T18 补充：`qtlog/Testing.h` 提供仅测试用的 `qtlog::testing::setCurrentDate()` 日期覆盖（不修改系统时钟），`t17_crossMidnightRollover` 用它驱动真实的跨日切换分支；`t18_realAclDenial` 用 Windows `icacls /deny` 给当前用户设置真实拒绝权限，验证文件改名失败后恢复可写、日志目录初始化失败后恢复成功。生产代码不要调用测试日期接口。
 
 可用命令行参数：
 

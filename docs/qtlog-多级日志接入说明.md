@@ -58,6 +58,17 @@ bool renameWindowLogger(const QString &id, const QString &displayName, QString *
 
 **ABI 说明**：`WindowLogger` 的内部成员改为共享通道状态，类布局已变化；所有使用者（包括 `qtlog.dll` 的调用方、示例、测试、插件）都必须用新头文件配套重编，不能只替换 DLL。静态库和动态库（`-DQTLOG_BUILD_SHARED=ON`）都需要重编使用者。公共头文件仍然只依赖 Qt，不需要调用方包含 spdlog。
 
+### 1.4 仅测试接口（`qtlog/Testing.h`，不被 `qtlog/qtlog.h` 包含）
+
+```cpp
+namespace qtlog::testing {
+QTLOG_API void setCurrentDate(const QDate &date); // 覆盖库内“当前日期”；QDate() 恢复系统日期
+QTLOG_API QDate currentDate();                    // 查询当前生效日期（覆盖值或系统日期）
+}
+```
+
+仅用于自动化测试确定性驱动跨午夜切换；不修改系统时钟，生产代码不要调用。库内 `RollingFileSink` 的跨日判断、日期文件名和 `logFilePath()` 预测统一经由内部日期来源读取。
+
 ## 2. 广播、门槛与过滤（行为矩阵）
 
 每个通道在创建时确定自己的源 logger 的只读目标列表：本通道文件/视图 → 各级祖先文件/视图 → 到 `ALL` 时再包含 `ALL` 文件/视图/控制台。源消息只进入源 logger 一次，不调用父 logger，不重复入队、不重复格式化；`local()` 只有本通道文件/视图。
@@ -199,15 +210,17 @@ PASS   : MultiLevelTests::t13_asyncQueueSaturation()
 PASS   : MultiLevelTests::t14_filterForwarding()
 PASS   : MultiLevelTests::t15_runtimeFilterChanges()
 PASS   : MultiLevelTests::t16_consoleFiltering()
-Totals: 18 passed, 0 failed, 0 skipped, 0 blacklisted, 2719ms
+PASS   : MultiLevelTests::t17_crossMidnightRollover()
+PASS   : MultiLevelTests::t18_realAclDenial()
+Totals: 20 passed, 0 failed, 0 skipped, 0 blacklisted, 2963ms
 ```
 
-队列专项 QTest（`out/test-run-async-dispatch-qt6-static.txt`）：`4 passed, 0 failed, 407ms`。
+队列专项 QTest（`out/test-run-async-dispatch-qt6-static.txt`）：`4 passed, 0 failed, 406ms`。
 
 同一套测试的其他实测结果：
 
-- Qt 6.8.3 Debug 共享库（`-DQTLOG_BUILD_SHARED=ON`，运行前把 `qtlogd.dll` 所在目录加入 PATH）：多级回归 `18 passed, 0 failed, 3320ms` + 队列专项 `4 passed, 0 failed, 407ms`（`out/test-run-p0p1-qt6-shared.txt`、`out/test-run-async-dispatch-qt6-shared.txt`）。
-- Qt 5.15.2 + MSVC v143 + Debug 静态库：多级回归 `18 passed, 0 failed, 2695ms` + 队列专项 `4 passed, 0 failed, 405ms`（`out/test-run-p0p1-qt5.txt`、`out/test-run-async-dispatch-qt5.txt`）；Qt5 分层示例也编译并 `--selftest` 通过。
+- Qt 6.8.3 Debug 共享库（`-DQTLOG_BUILD_SHARED=ON`，运行前把 `qtlogd.dll` 所在目录加入 PATH）：多级回归 `20 passed, 0 failed, 3360ms` + 队列专项 `4 passed, 0 failed, 405ms`（`out/test-run-t17t18-qt6-shared.txt`、`out/test-run-async-dispatch-qt6-shared.txt`）。
+- Qt 5.15.2 + MSVC v143 + Debug 静态库：多级回归 `20 passed, 0 failed, 2922ms` + 队列专项 `4 passed, 0 failed, 404ms`（`out/test-run-t17t18-qt5.txt`、`out/test-run-async-dispatch-qt5.txt`）；Qt5 分层示例也编译并 `--selftest` 通过。
 
 | 需求编号 | 自动化用例 | 结果 / 说明 |
 |---|---|---|
@@ -218,15 +231,17 @@ Totals: 18 passed, 0 failed, 0 skipped, 0 blacklisted, 2719ms
 | T05 | `t05_getOrCreateReuse` | 通过；100 次获取，1 次创建信号、0 次销毁信号、单文件单写入器 |
 | T06 | `t06_viewsAndReplay` | 通过；3 条缓冲回放、重复绑定、解绑重开、QObject 视图销毁 |
 | T07 | `t07_reloadAndCrossProcessAppend` | 通过；进程内 10 次销毁重建 + 独立子进程追加，文件名集合不增加 |
-| T08 | `t08_namesAndSafeRename` | 通过；改名、碰撞、非法字符、大小写、保留名、已有文件、占用失败、历史归档；占用/无权限用 Windows 独占读锁模拟（非 ACL） |
+| T08 | `t08_namesAndSafeRename` | 通过；改名、碰撞、非法字符、大小写、保留名、已有文件、占用失败、历史归档；占用失败用 Windows 独占读锁模拟，真实 ACL 拒绝另见 T18 |
 | T09 | `t09_invalidOperations` | 通过；非法 ID、父级不存在、自挂载、改挂后代、有子拒绝销毁、旧数字命名空间 |
 | T10 | `t10_lifecycleConcurrency` | 通过；同步和异步各一轮，多线程旧副本、销毁后同 ID 重建、旧副本失效、B/flow 继续使用 |
-| T11 | `t11_rotationAndDateSwitch` | 通过；行数滚动、历史淘汰、日期开关、重载不额外归档；**真实跨日未执行**（需要改系统日期/注入时钟） |
+| T11 | `t11_rotationAndDateSwitch` | 通过；行数滚动、历史淘汰、日期开关、重载不额外归档；真实跨日切换由 T17 覆盖 |
 | T12 | `t12_concurrentSyncAsync` | 通过；同步和异步各一轮，4 生产者/两个流程/400 条唯一标记无漏无重，视图切换期间所有追加都在 GUI 线程 |
 | T13（验收反馈 P0） | `t13_asyncQueueSaturation` + `qtlog_async_dispatch_tests` | 通过；公开 API 独立子进程 + 20 秒看门狗，容量 1/2/8192 × 消费者 1/2，6 通道 × 500 条，ALL 3000 条无漏无重；直接队列 QTest 覆盖容量 1/2/64、单/多消费者、停止时排空和满队列时 `stop()` 收尾 |
 | T14（验收反馈 P1） | `t14_filterForwarding` | 通过；同步/异步 × A→flow 门槛 Trace/Info × 文件/视图级别组合（Warn/Warn、Warn/Trace、Trace/Warn），A/flow/ALL 文件与视图逐标记核对，另含 local 隔离 |
 | T15（验收反馈 P1） | `t15_runtimeFilterChanges` | 通过；同步/异步运行中 `setFileLevel` / `setViewLevel` 反复切换，文件与视图独立过滤，不影响允许路径上的传播 |
 | T16（验收反馈 P1） | `t16_consoleFiltering` | 通过；同步/异步控制台门槛 Off 静默、运行时改 Warn 后仅 Warn 输出一次、local 不进控制台；异步用文件落盘作为修改门槛前的完成同步 |
+| T17（真实跨午夜） | `t17_crossMidnightRollover` | 通过；通过可注入日期驱动真实跨日分支（无需改系统时钟）：A/flow/ALL 各自从 `2027-01-31` 切到 `2027-02-01` 新文件，旧文件保留且不混入次日日志；`dateInFileName=false` 保持同基名追加 |
+| T18（真实 ACL） | `t18_realAclDenial` | 通过；Windows `icacls` 真实拒绝当前用户对日志文件的写/删除权限：改名失败、显示名/路径不变、恢复权限后旧句柄继续写；真实拒绝日志目录写/删除权限：`initialize()` 明确失败且无半初始化状态，恢复后重新初始化成功 |
 
 ### 验收反馈修复点（2026-12-19）
 
@@ -234,6 +249,7 @@ Totals: 18 passed, 0 failed, 0 skipped, 0 blacklisted, 2719ms
 - **P0 满队列安全收尾**：`stop()` 后等待中的 `post()` 被唤醒并在当前线程执行任务；已入队任务由消费者排空；`qtlog_async_dispatch_tests` 专门覆盖生产仍在进行时停止和重复 `stop()`。
 - **P0 共享库退出卡住**：库内 spdlog 全局线程池由永不析构的 `LogHub` 单例额外持有，避免 DLL loader lock 下销毁线程池/join 工作线程造成进程退出卡住。
 - **P1 广播转发绕过级别**：`ThresholdSink::sink_it_` 转发父级目标前检查 `target->should_log(msg.level)`；`WindowLogger.cpp` 异步分发遍历 sink 时同样检查 `sink->should_log(msg.level)`。边门槛和源 logger 检查保留，文件/视图/控制台各自过滤不互相代替。
+- **后续补充测试**：新增 `T17` 可注入时钟跨午夜和 `T18` 真实 Windows ACL 拒绝（`icacls /deny` + 清理阶段恢复权限），原 T01–T16 保持不变。
 
 其它实测：
 
@@ -259,12 +275,13 @@ ALL_2026-12-19.log                                       604 bytes / 6 lines
 
 ## 7. 修改文件清单
 
-- 公共头：`qtlog/include/qtlog/LoggerOptions.h`（新增）、`LogHub.h`、`WindowLogger.h`、`qtlog.h`
-- 库实现：`qtlog/src/LogHub.cpp`、`WindowLogger.cpp`、`RollingFileSink.h/.cpp`；新增 `AsyncDispatch.h/.cpp`、`ChannelHandle.h`
+- 公共头：`qtlog/include/qtlog/LoggerOptions.h`（新增）、`qtlog/include/qtlog/Testing.h`（仅测试）、`LogHub.h`、`WindowLogger.h`、`qtlog.h`
+- 库实现：`qtlog/src/LogHub.cpp`、`WindowLogger.cpp`、`RollingFileSink.h/.cpp`；新增 `AsyncDispatch.h/.cpp`、`ChannelHandle.h`、`LogClock.h/.cpp`
 - 构建：`qtlog/CMakeLists.txt`、根 `CMakeLists.txt`
 - 示例：新增 `samples/hierarchy/CMakeLists.txt`、`samples/hierarchy/main.cpp`（未改 demo 业务代码）
 - 测试：新增 `tests/CMakeLists.txt`、`tests/test_multilevel.cpp`
 - 测试（验收反馈轮追加）：新增 `tests/async_dispatch_tests.cpp`，在 `tests/test_multilevel.cpp` 中加入的子进程模式和 `t13`–`t16`
+- 测试（补充轮）：在 `tests/test_multilevel.cpp` 中追加 `t17`（可注入日期跨午夜）和 `t18`（真实 Windows ACL）
 - 文档：新增本文件；更新 `README.md`
 
 ## 8. 已知限制与未执行项
@@ -272,8 +289,8 @@ ALL_2026-12-19.log                                       604 bytes / 6 lines
 - 首版不支持运行时热换父级、多父级、跨进程同时写同一文件、从磁盘重建视图历史、专用流程管理界面。
 - 每个进程仍只有一个 `LogHub`；多 DLL/EXE 共同使用时必须用共享库构建并配套重编所有模块。
 - 本次实测覆盖 Qt 6.8.3（Debug 静态库/共享库）与 Qt 5.15.2（Debug 静态库）；Release 配置未在本次最终运行中重复实测。ABI 变化要求所有使用者配套重编，包括共享库调用方。
-- T11 的真实跨日切换未执行；日期文件名开关、滚动、历史淘汰已测。
-- T08 的“无权限”用外部独占读锁让改名失败来模拟，未修改 ACL 做真实权限拒绝测试。
+- T17 未修改系统时钟，也未实际等待到午夜；它通过库内可注入日期驱动与真实跨日相同的 `switchDateLocked` 路径。默认未覆盖时仍读取系统日期。
+- T17/T18 的实测只在 Windows 上进行；T18 使用 `icacls` 拒绝当前用户权限并在测试清理中恢复，不覆盖 FAT/网络共享/非 Windows 文件系统的 ACL 语义。T08 的独占锁占用场景仍保留。
 - 日志文件续写不等于恢复上次进程的内存回放缓冲；重启后的视图历史只包含本次进程内已接收的消息。
 - 多进程同名区分由调用方提供稳定后缀；qtlog 不根据加载顺序自动生成短 ID 后缀。
 - 异步模式下输出级过滤（`fileLevel` / `viewLevel` / `consoleLevel`）在后台处理消息时应用，与 spdlog 异步 sink 的既有语义一致；运行中修改这些级别后，队列中尚未处理的消息可能按新级别过滤。需要严格区分批次时，先确认此前消息已处理完（如 `T15`/`T16` 用文件落盘/界面回放作同步），或使用同步模式。

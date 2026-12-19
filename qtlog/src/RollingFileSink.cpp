@@ -9,6 +9,7 @@
 #include <QRegularExpression>
 
 #include "PathUtil.h"
+#include "LogClock.h"
 
 namespace qtlog {
 namespace detail {
@@ -135,7 +136,7 @@ void RollingFileSink::setBaseName(const QString &baseName)
     file_->flush();
     file_->close();
 
-    currentDate_ = QDate::currentDate();
+    currentDate_ = detail::currentDate();
     const QString oldBase = baseName_;
     const QString oldPath = pathForLocked(currentDate_, 0);
     baseName_ = newBase;
@@ -284,7 +285,7 @@ bool RollingFileSink::trySetBaseName(const QString &baseName, QString *error)
 
 void RollingFileSink::openLocked(bool truncate, bool checkExistingLimit)
 {
-    currentDate_ = QDate::currentDate();
+    currentDate_ = detail::currentDate();
     const QString path = pathForLocked(currentDate_, 0);
 
     // 续写模式下，如果今天的文件已经超过限制，先把它滚成历史文件
@@ -408,7 +409,7 @@ void RollingFileSink::sink_it_(const spdlog::details::log_msg &msg)
         }
     }
 
-    if (QDate::currentDate() != currentDate_) {
+    if (detail::currentDate() != currentDate_) {
         switchDateLocked();
     }
 

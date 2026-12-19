@@ -1,4 +1,5 @@
 #include <qtlog/qtlog.h>
+#include <qtlog/Testing.h>
 
 #include <QApplication>
 #include <QDate>
@@ -310,6 +311,62 @@ int p1ConsoleChildMain()
     return 0;
 }
 
+QString currentUserPrincipal()
+{
+    QProcess process;
+    process.start(QStringLiteral("whoami"),
+                  QStringList() << QStringLiteral("/user") << QStringLiteral("/fo")
+                                << QStringLiteral("csv") << QStringLiteral("/nh"));
+    if (process.waitForStarted(3000) && process.waitForFinished(5000)
+        && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0) {
+        const QString line = QString::fromLocal8Bit(process.readAllStandardOutput()).trimmed();
+        const QStringList fields = line.split(QLatin1Char(','));
+        if (!fields.isEmpty()) {
+            QString sid = fields.last().trimmed();
+            sid.remove(QLatin1Char('"'));
+            if (sid.startsWith(QLatin1String("S-"))) {
+                return QStringLiteral("*") + sid;
+            }
+        }
+    }
+    return qEnvironmentVariable("USERNAME");
+}
+
+int runIcacls(const QStringList &arguments, QString *output = nullptr)
+{
+    QProcess process;
+    process.start(QStringLiteral("icacls"), arguments);
+    if (!process.waitForStarted(3000)) {
+        return -1;
+    }
+    if (!process.waitForFinished(10000)) {
+        process.kill();
+        process.waitForFinished(3000);
+        return -2;
+    }
+    if (output) {
+        *output = QString::fromLocal8Bit(process.readAllStandardOutput())
+                  + QString::fromLocal8Bit(process.readAllStandardError());
+    }
+    return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -3;
+}
+
+struct AclDenyGuard {
+    QString path;
+    QString principal;
+    bool active = false;
+
+    ~AclDenyGuard() { restore(); }
+
+    void restore()
+    {
+        if (active && !path.isEmpty() && !principal.isEmpty()) {
+            runIcacls(QStringList() << path << QStringLiteral("/remove:d") << principal);
+            active = false;
+        }
+    }
+};
+
 } // namespace
 
 class RecordingView : public QObject, public ILogView {
@@ -369,6 +426,8 @@ private slots:
     void t14_filterForwarding();
     void t15_runtimeFilterChanges();
     void t16_consoleFiltering();
+    void t17_crossMidnightRollover();
+    void t18_realAclDenial();
 
 private:
     bool reinitHub(const LogConfig &config);
@@ -436,6 +495,7 @@ void MultiLevelTests::initTestCase()
 
 void MultiLevelTests::init()
 {
+    testing::setCurrentDate(QDate()); // 每个用例都从真实系统日期开始
     QVERIFY(reinitHub(defaultConfig()));
 }
 
@@ -443,6 +503,7 @@ void MultiLevelTests::cleanup()
 {
     LogHub::instance().shutdown();
     QCoreApplication::processEvents();
+    testing::setCurrentDate(QDate());
     temp_.reset();
 }
 
@@ -1884,6 +1945,189 @@ void MultiLevelTests::t16_consoleFiltering()
         QCOMPARE(consoleText.count(prefix + QStringLiteral("_ALL_INFO")), 0);
         QCOMPARE(consoleText.count(prefix + QStringLiteral("_ALL_WARN")), 1);
     }
+}
+
+void MultiLevelTests::t17_crossMidnightRollover()
+{
+    // 用库内可注入日期确定性地驱动真实的“运行中跨日”分支（不修改系统时钟）。
+    const QDate day1(2027, 1, 31);
+    const QDate day2 = day1.addDays(1);
+    const QString d1 = day1.toString(QStringLiteral("yyyy-MM-dd"));
+    const QString d2 = day2.toString(QStringLiteral("yyyy-MM-dd"));
+    testing::setCurrentDate(day1);
+
+    LogConfig config = defaultConfig();
+    config.dateInFileName = true;
+    config.maxFileLines = 0;
+    config.maxHistoryFiles = 5;
+    QVERIFY(reinitHub(config));
+    LogHub &hub = LogHub::instance();
+    QString error;
+    WindowLogger flow = makeLogger(hub, QStringLiteral("flow"), QStringLiteral("流程总日志"),
+                                   QStringLiteral("ALL"), LogLevel::Trace, nullptr, &error);
+    WindowLogger a = makeLogger(hub, QStringLiteral("flow.A"), QStringLiteral("流程_A"),
+                                QStringLiteral("flow"), LogLevel::Trace, nullptr, &error);
+    QVERIFY2(flow.isValid() && a.isValid(), qPrintable(error));
+
+    const QString m1 = QStringLiteral("T17_D1_BROADCAST_END");
+    const QString m2 = QStringLiteral("T17_D2_BROADCAST_END");
+    a.info(m1);
+    hub.flushAll();
+
+    const QString aD1 = hub.logFilePath(QStringLiteral("flow.A"));
+    const QString flowD1 = hub.logFilePath(QStringLiteral("flow"));
+    const QString allD1 = hub.logFilePath(QStringLiteral("ALL"));
+    QVERIFY(QFileInfo(aD1).fileName().endsWith(QStringLiteral("_%1.log").arg(d1)));
+    QVERIFY(QFileInfo(flowD1).fileName().endsWith(QStringLiteral("_%1.log").arg(d1)));
+    QVERIFY(QFileInfo(allD1).fileName().endsWith(QStringLiteral("_%1.log").arg(d1)));
+    QVERIFY(readFile(aD1).contains(m1));
+    QVERIFY(readFile(flowD1).contains(m1));
+    QVERIFY(readFile(allD1).contains(m1));
+
+    // 模拟跨过午夜：下一次写入时每个层级都应切到新日期文件，旧文件保留。
+    testing::setCurrentDate(day2);
+    a.info(m2);
+    hub.flushAll();
+
+    const QString aD2 = hub.logFilePath(QStringLiteral("flow.A"));
+    const QString flowD2 = hub.logFilePath(QStringLiteral("flow"));
+    const QString allD2 = hub.logFilePath(QStringLiteral("ALL"));
+    QVERIFY(aD2 != aD1);
+    QVERIFY(flowD2 != flowD1);
+    QVERIFY(allD2 != allD1);
+    QVERIFY(QFileInfo(aD2).fileName().endsWith(QStringLiteral("_%1.log").arg(d2)));
+    QVERIFY(QFileInfo(flowD2).fileName().endsWith(QStringLiteral("_%1.log").arg(d2)));
+    QVERIFY(QFileInfo(allD2).fileName().endsWith(QStringLiteral("_%1.log").arg(d2)));
+    QVERIFY(QFileInfo::exists(aD1));
+    QVERIFY(QFileInfo::exists(flowD1));
+    QVERIFY(QFileInfo::exists(allD1));
+    QVERIFY(readFile(aD1).contains(m1));
+    QVERIFY(!readFile(aD1).contains(m2));
+    QVERIFY(readFile(flowD1).contains(m1));
+    QVERIFY(!readFile(flowD1).contains(m2));
+    QVERIFY(readFile(allD1).contains(m1));
+    QVERIFY(!readFile(allD1).contains(m2));
+    QVERIFY(readFile(aD2).contains(m2));
+    QVERIFY(!readFile(aD2).contains(m1));
+    QVERIFY(readFile(flowD2).contains(m2));
+    QVERIFY(!readFile(flowD2).contains(m1));
+    QVERIFY(readFile(allD2).contains(m2));
+    QVERIFY(!readFile(allD2).contains(m1));
+
+    // dateInFileName = false：跨日不换文件名，继续追加到同一个基名文件。
+    testing::setCurrentDate(day1);
+    LogConfig noDateConfig = defaultConfig();
+    noDateConfig.dateInFileName = false;
+    QVERIFY(reinitHub(noDateConfig));
+    LogHub &h2 = LogHub::instance();
+    WindowLogger noDateFlow = makeLogger(h2, QStringLiteral("flow"),
+                                         QStringLiteral("NoDateFlow"),
+                                         QStringLiteral("ALL"), LogLevel::Trace, nullptr,
+                                         &error);
+    WindowLogger noDateA = makeLogger(h2, QStringLiteral("flow.A"),
+                                      QStringLiteral("NoDateA"),
+                                      QStringLiteral("flow"), LogLevel::Trace, nullptr, &error);
+    QVERIFY2(noDateFlow.isValid() && noDateA.isValid(), qPrintable(error));
+    const QString m3 = QStringLiteral("T17_NODATE_D1_END");
+    const QString m4 = QStringLiteral("T17_NODATE_D2_END");
+    noDateA.info(m3);
+    h2.flushAll();
+    const QString noDateAPath = h2.logFilePath(QStringLiteral("flow.A"));
+    const QString noDateFlowPath = h2.logFilePath(QStringLiteral("flow"));
+    const QString noDateAllPath = h2.logFilePath(QStringLiteral("ALL"));
+    testing::setCurrentDate(day2);
+    noDateA.info(m4);
+    h2.flushAll();
+    QCOMPARE(h2.logFilePath(QStringLiteral("flow.A")), noDateAPath);
+    QCOMPARE(h2.logFilePath(QStringLiteral("flow")), noDateFlowPath);
+    QCOMPARE(h2.logFilePath(QStringLiteral("ALL")), noDateAllPath);
+    QCOMPARE(QFileInfo(noDateAPath).fileName(), QStringLiteral("NoDateA.log"));
+    QCOMPARE(QFileInfo(noDateFlowPath).fileName(), QStringLiteral("NoDateFlow.log"));
+    QCOMPARE(QFileInfo(noDateAllPath).fileName(), QStringLiteral("ALL.log"));
+    const QString noDateText = readFile(noDateAPath);
+    QCOMPARE(noDateText.count(m3), 1);
+    QCOMPARE(noDateText.count(m4), 1);
+    QCOMPARE(logFiles(directory()).filter(QStringLiteral("NoDateA")).size(), 1);
+
+    testing::setCurrentDate(QDate());
+}
+
+void MultiLevelTests::t18_realAclDenial()
+{
+#ifndef _WIN32
+    QSKIP("ACL deny test uses Windows icacls and is only available on Windows");
+#else
+    const QString principal = currentUserPrincipal();
+    QVERIFY2(!principal.isEmpty(), "cannot determine current user principal for icacls");
+
+    LogConfig config = defaultConfig();
+    QVERIFY(reinitHub(config));
+    LogHub &hub = LogHub::instance();
+    QString error;
+    WindowLogger acl = makeLogger(hub, QStringLiteral("acl"), QStringLiteral("AclOld"),
+                                  QStringLiteral("ALL"), LogLevel::Trace, nullptr, &error);
+    QVERIFY2(acl.isValid(), qPrintable(error));
+    acl.info(QStringLiteral("T18_ACL_BEFORE_END"));
+    hub.flushAll();
+    const QString oldPath = hub.logFilePath(QStringLiteral("acl"));
+    QVERIFY(QFileInfo::exists(oldPath));
+
+    // 真实 ACL：拒绝当前用户对该文件的写/删除权限，改名必须失败且不得覆盖/混写。
+    AclDenyGuard fileGuard;
+    fileGuard.path = oldPath;
+    fileGuard.principal = principal;
+    QString icaclsOutput;
+    int rc = runIcacls(QStringList() << oldPath << QStringLiteral("/deny")
+                                     << principal + QStringLiteral(":(W,D)"), &icaclsOutput);
+    QVERIFY2(rc == 0, qPrintable(QStringLiteral("icacls file deny failed: %1").arg(icaclsOutput)));
+    fileGuard.active = true;
+
+    const bool renamed = hub.renameWindowLogger(QStringLiteral("acl"), QStringLiteral("AclNew"),
+                                                &error);
+    QVERIFY(!renamed);
+    QVERIFY(!error.isEmpty());
+    QCOMPARE(hub.windowDisplayName(QStringLiteral("acl")), QStringLiteral("AclOld"));
+    QCOMPARE(hub.logFilePath(QStringLiteral("acl")), oldPath);
+    QVERIFY(!logFiles(directory()).join(QStringLiteral(" ")).contains(QStringLiteral("AclNew")));
+
+    // 恢复 ACL 后旧路径必须继续可写（库内的临时打开失败不能把通道永久写死）。
+    fileGuard.restore();
+    acl.info(QStringLiteral("T18_ACL_AFTER_END"));
+    hub.flushAll();
+    const QString afterText = readFile(oldPath);
+    QVERIFY(afterText.contains(QStringLiteral("T18_ACL_BEFORE_END")));
+    QVERIFY(afterText.contains(QStringLiteral("T18_ACL_AFTER_END")));
+    QCOMPARE(afterText.count(QStringLiteral("T18_ACL_AFTER_END")), 1);
+    QVERIFY2(hub.tryDestroyWindowLogger(QStringLiteral("acl"), &error), qPrintable(error));
+    hub.shutdown();
+
+    // 真实 ACL：拒绝当前用户对日志目录的写/删除权限，初始化必须明确失败且不留半初始化状态；
+    // 恢复权限后同一个 LogHub 应能重新初始化并正常写日志。
+    LogConfig dirConfig = defaultConfig();
+    dirConfig.directory = directory();
+    AclDenyGuard dirGuard;
+    dirGuard.path = directory();
+    dirGuard.principal = principal;
+    rc = runIcacls(QStringList() << directory() << QStringLiteral("/deny")
+                                 << principal + QStringLiteral(":(OI)(CI)(W,D)"),
+                   &icaclsOutput);
+    QVERIFY2(rc == 0, qPrintable(QStringLiteral("icacls directory deny failed: %1").arg(icaclsOutput)));
+    dirGuard.active = true;
+
+    hub.configure(dirConfig);
+    const bool initializedWhileDenied = hub.initialize();
+    QVERIFY2(!initializedWhileDenied, "initialize must fail while log directory is ACL-denied");
+    QVERIFY(!hub.isInitialized());
+
+    dirGuard.restore();
+    QVERIFY2(hub.initialize(), "initialize must succeed after ACL permissions are restored");
+    hub.allLogger().info(QStringLiteral("T18_ACL_DIR_RESTORED_END"));
+    hub.flushAll();
+    hub.shutdown();
+    const QString allPath = QDir(directory()).filePath(
+        QStringLiteral("ALL_%1.log").arg(QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"))));
+    QVERIFY(readFile(allPath).contains(QStringLiteral("T18_ACL_DIR_RESTORED_END")));
+#endif
 }
 
 int main(int argc, char **argv)
